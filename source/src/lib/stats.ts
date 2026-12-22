@@ -101,4 +101,6 @@ export function studyProgress(s: Study) {
 export const routinesFor = (rs: Routine[], d: ISODate) => rs.filter(r => r.days.includes(dow(d)));
 export const focusDone = (f?: Focus) => (f ? Object.keys(f.log).length : 0);
 export const pct = (n: number) => `${Math.round(n)}%`;
+export const num = (s: string) => Math.round(Number(s.replace(/\s/g, '').replace(',', '.')) * 100) / 100;
+export const sum = (a: { amount: number }[]) => Math.round(a.reduce((x, y) => x + y.amount, 0) * 100) / 100;
 export const money = (n: number, cur: string) => { if (getLang() === 'az') { const [a, b] = Math.abs(n).toFixed(n % 1 ? 2 : 0).split('.'); return `${n < 0 ? '−' : ''}${a.replace(/\B(?=(\d{3})+$)/g, ' ')}${b ? ',' + b : ''} ${({ AZN: '₼', USD: '$', EUR: '€', GBP: '£', TRY: '₺', RUB: '₽' } as Record<string, string>)[cur] ?? cur}`; } try { return new Intl.NumberFormat('en-GB', { style: 'currency', currency: cur, currencyDisplay: cur === 'AZN' ? 'narrowSymbol' : 'symbol', maximumFractionDigits: n % 1 ? 2 : 0 }).format(n); } catch { return `${n.toFixed(2)} ${cur}`; } };
