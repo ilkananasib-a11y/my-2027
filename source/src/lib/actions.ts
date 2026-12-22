@@ -1,0 +1,56 @@
+import type { Focus, Goal, GoalStatus, Habit, ISODate, Routine, Task } from '../types';
+import { act } from './store';
+import { chain, focusDone, goalProgress, streaks } from './stats';
+import { today } from './dates';
+import { TREES } from './trees';
+
+const CHEERS = ['One more leaf.', 'Small step, real progress.', 'That counts.', 'The chain grows.', 'Nicely done.', 'You showed up today.'];
+const cheer = () => act().toast(CHEERS[Math.floor(Math.random() * CHEERS.length)]);
+/** Says something when the day's first link is made, and celebrates round numbers. */
+function afterLink(before: ReturnType<typeof chain>) {
+  const now = chain(act().data);
+  if (!before.todayDone && now.todayDone) {
+    if ([3, 7, 14, 21, 28, 50, 75, 100, 150, 200, 300, 365].includes(now.current)) act().celebrate(`${now.current} days in a row. Your chain is strong.`);
+    else if (now.current === 1 && now.total > 1) act().toast('Welcome back. A new chain starts here.');
+    else cheer();
+  }
+}
+export function toggleHabit(h: Habit, d: ISODate) {
+  const b = chain(act().data), log = { ...h.log };
+  if (log[d]) delete log[d]; else log[d] = 1;
+  act().patch('habits', h.id, { log });
+  if (log[d] && d === today()) { const s = streaks({ ...h, log }); if (s.unit === 'days' && [7, 21, 28, 66, 100, 200, 365].includes(s.current)) act().celebrate(`${h.name}: ${s.current} days unbroken.`); else afterLink(b); }
+}
+export const emptyFocus = (id: string): Focus => ({ id, createdAt: Date.now(), title: '', why: '', levels: [0, 1, 2, 3].map(() => ({ target: '', how: '' })), log: {}, treat: '', reflection: '' });
+export function toggleLeaf(id: string, d: ISODate) {
+  const f = act().data.focuses[id] ?? emptyFocus(id), b = chain(act().data), log = { ...f.log };
+  if (log[d]) delete log[d]; else log[d] = 1;
+  const n = Object.keys(log).length, tree = TREES.find(t => t.id === id)!;
+  act().put('focuses', { ...f, log, celebrated: f.celebrated || n === 28 });
+  if (!log[d]) return;
+  if (n === 28 && !f.celebrated) act().celebrate(`All 28 leaves of ${tree.name}. ${f.treat ? `Time for: ${f.treat}` : 'Celebrate it.'}`);
+  else if (n % 7 === 0 && n > 0) act().celebrate(`${n} leaves on ${tree.name}.`);
+  else afterLink(b);
+}
+export function updateGoal(g: Goal, part: Partial<Goal>) {
+  const n = { ...g, ...part }, was = goalProgress(g);
+  if (part.status === undefined) {
+    const p = goalProgress({ ...n, status: 'in-progress' });
+    if (p >= 100) n.status = 'completed'; else if (g.status === 'completed') n.status = 'in-progress'; else if (p > 0) n.status = 'in-progress';
+  }
+  if (n.status === 'completed' && g.status !== 'completed') { n.completedAt = today(); act().put('goals', n); act().celebrate(`Goal completed: ${n.title}`); return; }
+  if (n.status !== 'completed') delete n.completedAt;
+  act().put('goals', n);
+  const now = goalProgress(n), mark = [75, 50, 25].find(m => was < m && now >= m);
+  const newStep = n.milestones.filter(m => m.done).length > g.milestones.filter(m => m.done).length;
+  if (newStep) act().celebrate('Milestone reached. One branch higher.'); else if (mark && g.status !== 'completed') act().toast(`${n.title} passed ${mark}%.`);
+}
+export const setStatus = (g: Goal, status: GoalStatus) => updateGoal(g, { status });
+export function toggleTask(t: Task) { act().patch('tasks', t.id, { done: !t.done, doneAt: t.done ? undefined : today() }); }
+export function toggleActivity(r: Routine, aid: string, d: ISODate) {
+  const b = chain(act().data), cur = r.log[d] ?? [], on = cur.includes(aid), next = on ? cur.filter(x => x !== aid) : [...cur, aid], log = { ...r.log, [d]: next };
+  if (!next.length) delete log[d];
+  act().patch('routines', r.id, { log });
+  if (!on && r.activities.every(a => next.includes(a.id))) act().celebrate(`${r.name} finished.`); else if (!on && d === today()) afterLink(b);
+}
+export { focusDone };

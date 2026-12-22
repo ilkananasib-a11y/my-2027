@@ -1,0 +1,13 @@
+import { Component, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
+import App from './App';
+import { boot, useStore } from './lib/store';
+import './index.css';
+class Guard extends Component<{ children: ReactNode }, { err?: Error }> {
+  state: { err?: Error } = {};
+  static getDerivedStateFromError(err: Error) { return { err }; }
+  render() { return this.state.err ? <div className="mx-auto max-w-lg p-8"><h1 className="text-3xl">This page tripped</h1><p className="my-4">Your data is safe. Go back home and try again. ({this.state.err.message})</p><button type="button" className="min-h-11 rounded-full bg-accent px-5 font-bold text-onaccent" onClick={() => { location.hash = 'home'; this.setState({ err: undefined }); }}>Go home</button></div> : this.props.children; }
+}
+function Root() { return useStore(s => s.ready) ? <App /> : <div id="boot">Waking up your tree…</div>; }
+createRoot(document.getElementById('root')!).render(<Guard><Root /></Guard>);
+void boot();
