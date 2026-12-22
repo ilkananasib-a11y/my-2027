@@ -17,7 +17,7 @@ export interface Parsed { data: Data; images: Record<string, string>; count: num
 const SHAPE: Partial<Record<keyof Data, Record<string, 'string' | 'number' | 'object' | 'array'>>> = {
   goals: { title: 'string', milestones: 'array', log: 'object', current: 'number' }, habits: { name: 'string', freq: 'object', log: 'object', startDate: 'string' },
   focuses: { levels: 'array', log: 'object' }, routines: { name: 'string', activities: 'array', days: 'array', log: 'object' }, tasks: { title: 'string' }, events: { title: 'string', date: 'string' },
-  tx: { amount: 'number', date: 'string' }, savings: { deposits: 'array', target: 'number' }, study: { sessions: 'array', topics: 'array' }, vision: { kind: 'string' }, journal: { gratitude: 'array' }, categories: { name: 'string', kind: 'string' },
+  tx: { amount: 'number', date: 'string' }, savings: { deposits: 'array', target: 'number' }, payments: { name: 'string', amount: 'number', day: 'number', remind: 'number', start: 'string', paid: 'object' }, study: { sessions: 'array', topics: 'array' }, vision: { kind: 'string' }, journal: { gratitude: 'array' }, categories: { name: 'string', kind: 'string' },
 };
 /** Reads a backup and refuses anything that is not one, before a single record is touched. */
 export function parseBackup(text: string): Parsed {

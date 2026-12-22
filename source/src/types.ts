@@ -50,6 +50,12 @@ export interface Saving extends Base {
   deposits: { id: string; date: ISODate; amount: number }[];
 }
 
+export interface Payment extends Base {
+  name: string; emoji: string; amount: number; /** 1 to 31 */ day: number;
+  /** days before the due day; -1 is off */ remind: number;
+  /** first month, "YYYY-MM" */ start: string; end?: ISODate; /** month -> the day it was ticked */ paid: Record<string, ISODate>;
+}
+
 export interface Topic { id: string; title: string; milestone: boolean; done: boolean; doneAt?: ISODate }
 export interface Session { id: string; date: ISODate; minutes: number; note: string }
 export interface Study extends Base {
@@ -75,9 +81,9 @@ export interface Settings extends Base {
 
 export interface Collections {
   categories: Category; goals: Goal; habits: Habit; focuses: Focus; routines: Routine; tasks: Task; events: CalEvent;
-  tx: Tx; budgets: Budget; savings: Saving; study: Study; vision: VisionCard; journal: JournalEntry;
+  tx: Tx; budgets: Budget; savings: Saving; payments: Payment; study: Study; vision: VisionCard; journal: JournalEntry;
   reflections: Reflection; quotes: Quote; badges: Badge; settings: Settings;
 }
 export type Coll = keyof Collections;
 export type Data = { [K in Coll]: Record<string, Collections[K]> };
-export const COLLS: Coll[] = ['categories','goals','habits','focuses','routines','tasks','events','tx','budgets','savings','study','vision','journal','reflections','quotes','badges','settings'];
+export const COLLS: Coll[] = ['categories','goals','habits','focuses','routines','tasks','events','tx','budgets','savings','payments','study','vision','journal','reflections','quotes','badges','settings'];

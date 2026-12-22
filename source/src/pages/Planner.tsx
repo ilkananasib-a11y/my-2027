@@ -7,6 +7,7 @@ import { act, fresh, useAll, useStore } from '../lib/store';
 import { addDays, addMonths, dayName, dow, dueLabel, fmt, monthDays, monthName, today, weekStart, ym } from '../lib/dates';
 import { toggleTask } from '../lib/actions';
 import { goalProgress } from '../lib/stats';
+import { payDue, payOn } from '../lib/payments';
 import { Area, AutoArea, Bar, Btn, Card, ColorPick, cx, Form, FormFoot, H2, IconBtn, Input, Modal, PageHead, PRIO, PrioSelect, SWATCHES, Tabs, Tick } from '../components/ui';
 import { go } from '../App';
 
@@ -44,9 +45,9 @@ function Item({ x, onOpen }: { x: Task; onOpen: () => void }) {
   return <div ref={d.setNodeRef} className={cx('mb-1.5 flex items-center rounded-2xl', d.isDragging && 'opacity-40')} style={{ background: `color-mix(in oklab, ${PRIO[x.priority][1]} ${x.done ? 12 : 30}%, var(--card))` }}><Tick size={22} on={x.done} label={x.title} onClick={() => toggleTask(x)} /><button type="button" onClick={onOpen} className={cx('flex-1 break-words py-2 text-left text-[15px] font-bold leading-snug', x.done && 'font-normal line-through opacity-70')}>{x.title}{x.deadline && !x.done && <span className="block text-[13px] font-normal">{dueLabel(x.deadline)}</span>}</button><button type="button" aria-label={T('Move {0}', x.title)} {...d.listeners} {...d.attributes} className="grid h-11 w-8 shrink-0 touch-none cursor-grab place-items-center text-soft"><GripVertical size={16} /></button></div>;
 }
 function Month({ open }: { open: (o: Open) => void }) {
-  const t = today(), [m, setM] = useState(ym(t)), [sel, setSel] = useState(t), tasks = useAll('tasks'), events = useAll('events'), goals = useAll('goals'), study = useAll('study'), savings = useAll('savings');
+  const t = today(), [m, setM] = useState(ym(t)), [sel, setSel] = useState(t), tasks = useAll('tasks'), events = useAll('events'), goals = useAll('goals'), study = useAll('study'), savings = useAll('savings'), payments = useAll('payments');
   const days = monthDays(m), pad = (dow(days[0]) + 6) % 7;
-  const dl = (d: string) => [...goals.filter(g => g.deadline === d && g.status !== 'completed').map(g => ({ k: g.id, n: g.title, to: `goal-${g.id}` })), ...goals.flatMap(g => g.milestones.filter(x => x.due === d && !x.done).map(x => ({ k: x.id, n: x.title, to: `goal-${g.id}` }))), ...study.filter(s => s.deadline === d).map(s => ({ k: s.id, n: s.name, to: `study-${s.id}` })), ...savings.filter(s => s.deadline === d).map(s => ({ k: s.id, n: s.name, to: 'money' }))];
+  const dl = (d: string) => [...goals.filter(g => g.deadline === d && g.status !== 'completed').map(g => ({ k: g.id, n: g.title, to: `goal-${g.id}` })), ...goals.flatMap(g => g.milestones.filter(x => x.due === d && !x.done).map(x => ({ k: x.id, n: x.title, to: `goal-${g.id}` }))), ...study.filter(s => s.deadline === d).map(s => ({ k: s.id, n: s.name, to: `study-${s.id}` })), ...savings.filter(s => s.deadline === d).map(s => ({ k: s.id, n: s.name, to: 'money' })), ...payments.filter(p => payOn(p, ym(d)) && !p.paid[ym(d)] && payDue(p, ym(d)) === d).map(p => ({ k: p.id, n: `${p.emoji} ${p.name}`, to: 'money' }))];
   const mg = goals.filter(g => (g.deadline && ym(g.deadline) === m) || g.milestones.some(x => x.due && ym(x.due) === m) || (g.completedAt && ym(g.completedAt) === m));
   const Chip = ({ c, children }: { c: string; children: React.ReactNode }) => <span className="block truncate rounded-md px-1 text-left text-[13px] leading-5" style={{ background: `color-mix(in oklab, ${c} 50%, var(--card))` }}>{children}</span>;
   const selTasks = tasks.filter(x => x.date === sel || x.deadline === sel), selEv = events.filter(e => e.date === sel);
