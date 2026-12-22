@@ -1,3 +1,4 @@
+import { T } from './i18n';
 import { COLLS, type Data } from '../types';
 import { act, addPoint, emptyData } from './store';
 import { exportImages, importImages, uploadPending } from './images';
@@ -21,15 +22,15 @@ const SHAPE: Partial<Record<keyof Data, Record<string, 'string' | 'number' | 'ob
 /** Reads a backup and refuses anything that is not one, before a single record is touched. */
 export function parseBackup(text: string): Parsed {
   let j: { app?: string; data?: Record<string, unknown>; images?: Record<string, string>; exportedAt?: string };
-  try { j = JSON.parse(text); } catch { throw new Error('This file is not valid JSON.'); }
-  if (j?.app !== 'my-2027' || typeof j.data !== 'object' || !j.data) throw new Error('This is not a My 2027 backup file.');
+  try { j = JSON.parse(text); } catch { throw new Error(T('This file is not valid JSON.')); }
+  if (j?.app !== 'my-2027' || typeof j.data !== 'object' || !j.data) throw new Error(T('This is not a My 2027 backup file.'));
   const data = emptyData(); let count = 0;
   for (const c of COLLS) {
     const m = j.data[c]; if (m === undefined) continue;
-    if (typeof m !== 'object' || !m || Array.isArray(m)) throw new Error(`The “${c}” section is damaged.`);
+    if (typeof m !== 'object' || !m || Array.isArray(m)) throw new Error(T('The “{0}” section is damaged.', c));
     for (const [id, v] of Object.entries(m as Record<string, Record<string, unknown>>)) {
-      if (!/^[\w.~:@+-]{1,120}$/.test(id) || typeof v !== 'object' || !v) throw new Error(`The “${c}” section has a damaged record.`);
-      for (const [f, t] of Object.entries(SHAPE[c] ?? {})) { const x = v[f]; if (t === 'array' ? !Array.isArray(x) : typeof x !== t || x === null) throw new Error(`A record in “${c}” is missing its ${f}.`); }
+      if (!/^[\w.~:@+-]{1,120}$/.test(id) || typeof v !== 'object' || !v) throw new Error(T('The “{0}” section has a damaged record.', c));
+      for (const [f, t] of Object.entries(SHAPE[c] ?? {})) { const x = v[f]; if (t === 'array' ? !Array.isArray(x) : typeof x !== t || x === null) throw new Error(T('A record in “{0}” is missing its {1}.', c, f)); }
       (data[c] as Record<string, unknown>)[id] = { createdAt: Date.now(), ...v, id }; if (c !== 'settings' && c !== 'badges') count++;
     }
   }

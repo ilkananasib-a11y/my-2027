@@ -1,4 +1,5 @@
 import { addDays, diffDays } from './dates';
+import { T as tr } from './i18n';
 import type { ISODate } from '../types';
 /** Thirteen months of 28 days, each kept by a tree, after the Celtic tree calendar. 13 × 28 = 364, plus one day to celebrate. */
 export interface Tree { n: number; id: string; name: string; leaf: string; bloom: string; trait: string; lesson: string }
@@ -17,7 +18,7 @@ const T: [string, string, string, string, string][] = [
   ['Reed', '#f5cf74', '#c08e12', 'Direction', 'Reeds point the same way in the wind. Drop what no longer matters.'],
   ['Elder', '#ef8f8f', '#cc4d4d', 'Renewal', 'Elder grows back from almost any cut. Close the year gently and keep a seed.'],
 ];
-export const TREES: Tree[] = T.map(([name, leaf, bloom, trait, lesson], i) => ({ n: i + 1, id: `m${i + 1}`, name, leaf, bloom, trait, lesson }));
+export const TREES: Tree[] = T.map(([name, leaf, bloom, trait, lesson], i) => ({ n: i + 1, id: `m${i + 1}`, leaf, bloom, get name() { return tr(name); }, get trait() { return tr(trait); }, get lesson() { return tr(lesson); } }));
 export const dayIndex = (start: ISODate, d: ISODate) => diffDays(start, d); // 0..364 inside the year
 export function locate(start: ISODate, d: ISODate) {
   const i = dayIndex(start, d);

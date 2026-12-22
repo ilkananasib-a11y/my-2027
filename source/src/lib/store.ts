@@ -1,3 +1,4 @@
+import { T } from './i18n';
 import { create } from 'zustand';
 import { createStore, get as idbGet, set as idbSet } from 'idb-keyval';
 import { COLLS, type Coll, type Collections, type Data, type Settings } from '../types';
@@ -6,7 +7,7 @@ import { today } from './dates';
 
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 export const emptyData = (): Data => Object.fromEntries(COLLS.map(c => [c, {}])) as Data;
-export const DEFAULTS: Settings = { id: 'main', createdAt: 0, name: '', currency: 'AZN', accent: '#7c5ce0', theme: 'lavender', mode: 'auto', yearStart: '2027-01-01' };
+export const DEFAULTS: Settings = { id: 'main', createdAt: 0, name: '', currency: 'AZN', accent: '#7c5ce0', theme: 'lavender', mode: 'auto', yearStart: '2027-01-01', lang: 'az' };
 
 type Dirty = Record<string, number>; // "coll/id" -> time of the unsent change
 type Saved = { data: Data; dirty: Dirty; uid?: string };
@@ -59,7 +60,7 @@ export const useStore = create<Store>((set, get) => {
       if (!old) return;
       set(s => { const m = { ...s.data[c] }; delete m[id]; return { data: { ...s.data, [c]: m } }; });
       touch([`${c}/${id}`]);
-      if (label) get().toast(`${label} deleted`, () => write(c, old as never));
+      if (label) get().toast(T('{0} deleted', label), () => write(c, old as never));
     },
     replaceAll: (d, merge) => {
       const cur = get().data, next = emptyData(), keys: string[] = [], t = Date.now();
@@ -113,7 +114,7 @@ async function flush() {
         failed = true;
         const code = (e as any)?.code;
         useStore.setState({ sync: 'error' });
-        if (code === 'quota_exceeded') useStore.getState().toast('Your account storage is full. Changes stay on this device.');
+        if (code === 'quota_exceeded') useStore.getState().toast(T('Your account storage is full. Changes stay on this device.'));
         if (code === 'revoked' || code === 'not_granted') db = null;
       }
     }

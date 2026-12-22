@@ -1,6 +1,7 @@
 import type { Data, Focus, Goal, Habit, ISODate, Routine, Study } from '../types';
 import { addDays, diffDays, dow, range, today, weekStart } from './dates';
 import { sorted } from './store';
+import { getLang } from './i18n';
 
 /* ---------- goals ---------- */
 export function goalProgress(g: Goal): number {
@@ -100,4 +101,4 @@ export function studyProgress(s: Study) {
 export const routinesFor = (rs: Routine[], d: ISODate) => rs.filter(r => r.days.includes(dow(d)));
 export const focusDone = (f?: Focus) => (f ? Object.keys(f.log).length : 0);
 export const pct = (n: number) => `${Math.round(n)}%`;
-export const money = (n: number, cur: string) => { try { return new Intl.NumberFormat('en-GB', { style: 'currency', currency: cur, currencyDisplay: cur === 'AZN' ? 'narrowSymbol' : 'symbol', maximumFractionDigits: n % 1 ? 2 : 0 }).format(n); } catch { return `${n.toFixed(2)} ${cur}`; } };
+export const money = (n: number, cur: string) => { if (getLang() === 'az') { const [a, b] = Math.abs(n).toFixed(n % 1 ? 2 : 0).split('.'); return `${n < 0 ? '−' : ''}${a.replace(/\B(?=(\d{3})+$)/g, ' ')}${b ? ',' + b : ''} ${({ AZN: '₼', USD: '$', EUR: '€', GBP: '£', TRY: '₺', RUB: '₽' } as Record<string, string>)[cur] ?? cur}`; } try { return new Intl.NumberFormat('en-GB', { style: 'currency', currency: cur, currencyDisplay: cur === 'AZN' ? 'narrowSymbol' : 'symbol', maximumFractionDigits: n % 1 ? 2 : 0 }).format(n); } catch { return `${n.toFixed(2)} ${cur}`; } };

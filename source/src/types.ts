@@ -70,7 +70,7 @@ export interface Quote extends Base { text: string; author: string }
 export interface Badge extends Base { on: ISODate }
 
 export interface Settings extends Base {
-  name: string; currency: string; accent: string; theme: string; mode: 'light' | 'dark' | 'auto'; yearStart: ISODate;
+  name: string; currency: string; accent: string; theme: string; mode: 'light' | 'dark' | 'auto'; yearStart: ISODate; lang: 'az' | 'en';
 }
 
 export interface Collections {
