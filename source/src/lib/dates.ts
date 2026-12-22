@@ -32,7 +32,8 @@ export const dayName = (i: number) => (getLang() === 'en' ? ['Sun', 'Mon', 'Tue'
 export const WEEK = [1, 2, 3, 4, 5, 6, 0];
 export const mins = (n: number) => (n < 60 ? T('{0} min', n) : n % 60 ? T('{0} h {1} min', Math.floor(n / 60), n % 60) : T('{0} h', n / 60));
 export const endTime = (start: string, minutes: number) => { const [h, m] = start.split(':').map(Number); const t = (h * 60 + m + minutes) % 1440; return `${p(Math.floor(t / 60))}:${p(t % 60)}`; };
-export function dueLabel(d: ISODate) {
+/** countdown: always days, for places that already show the date itself. */
+export function dueLabel(d: ISODate, countdown = false) {
   const n = diffDays(today(), d);
-  return n < -1 ? T('{0} days overdue', -n) : n === -1 ? T('Due yesterday') : n === 0 ? T('Due today') : n === 1 ? T('Due tomorrow') : n < 15 ? T('{0} days left', n) : T('Due {0}', fmt(d, { day: 'numeric', month: 'short', year: 'numeric' }));
+  return n < -1 ? T('{0} days overdue', -n) : n === -1 ? T('Due yesterday') : n === 0 ? T('Due today') : n === 1 ? T('Due tomorrow') : n < 15 || countdown ? T('{0} days left', n) : T('Due {0}', fmt(d, { day: 'numeric', month: 'short', year: 'numeric' }));
 }
