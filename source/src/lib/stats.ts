@@ -104,3 +104,15 @@ export const pct = (n: number) => `${Math.round(n)}%`;
 export const num = (s: string) => Math.round(Number(s.replace(/\s/g, '').replace(',', '.')) * 100) / 100;
 export const sum = (a: { amount: number }[]) => Math.round(a.reduce((x, y) => x + y.amount, 0) * 100) / 100;
 export const money = (n: number, cur: string) => { if (getLang() === 'az') { const [a, b] = Math.abs(n).toFixed(n % 1 ? 2 : 0).split('.'); return `${n < 0 ? '−' : ''}${a.replace(/\B(?=(\d{3})+$)/g, ' ')}${b ? ',' + b : ''} ${({ AZN: '₼', USD: '$', EUR: '€', GBP: '£', TRY: '₺', RUB: '₽' } as Record<string, string>)[cur] ?? cur}`; } try { return new Intl.NumberFormat('en-GB', { style: 'currency', currency: cur, currencyDisplay: cur === 'AZN' ? 'narrowSymbol' : 'symbol', maximumFractionDigits: n % 1 ? 2 : 0 }).format(n); } catch { return `${n.toFixed(2)} ${cur}`; } };
+
+/* ---------- the part of a yearly goal that falls on one 28-day month ---------- */
+const nice = (n: number) => (n >= 1e4 ? Math.round(n / 100) * 100 : n >= 1e3 ? Math.round(n / 10) * 10 : n >= .75 ? Math.round(n) : Math.round(n * 10) / 10);
+export const big = (n: number) => String(n).replace('.', getLang() === 'az' ? ',' : '.').replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+export const goalShare = (g: Goal, days: number) => nice((g.target * days) / 365);
+export const shared = (gs: Goal[]) => gs.filter(g => g.mode === 'number' && g.target > 0 && g.status !== 'completed');
+/** Everything a habit asks for between two days, the days still ahead included. */
+export function planned(h: Habit, from: ISODate, to: ISODate) {
+  const a = from < h.startDate ? h.startDate : from;
+  if (a > to) return 0;
+  return h.freq.type === 'weekly' ? Math.round((range(a, to).length / 7) * h.freq.times) : range(a, to).filter(d => isDue(h, d)).length;
+}
