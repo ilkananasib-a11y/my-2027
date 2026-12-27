@@ -14,6 +14,7 @@ export interface Goal extends Base {
   priority: Priority; status: GoalStatus; deadline?: ISODate;
   mode: ProgressMode; target: number; unit: string; current: number;
   milestones: Milestone[]; completedAt?: ISODate; log: Record<ISODate, number>;
+  /** true: as much as possible, never divided into months */ whole?: boolean;
 }
 
 export type Frequency = { type: 'daily' } | { type: 'weekdays'; days: number[] } | { type: 'weekly'; times: number };
