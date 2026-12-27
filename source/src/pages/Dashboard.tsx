@@ -25,7 +25,7 @@ export default function Dashboard() {
   const ws = weekStart(t), week = Array.from({ length: 7 }, (_, i) => { const d = addDays(ws, i), a = acts[d]; return { day: dayName(dow(d)), habits: (a?.habits ?? 0) + (a?.leaves ?? 0) + (a?.routine ?? 0), tasks: a?.tasks ?? 0, study: (a?.study ?? 0) }; });
   const wkTotal = week.reduce((a, r) => a + r.habits + r.tasks, 0), wkStudy = week.reduce((a, r) => a + r.study, 0);
   const todayHabits = habits.filter(h => !h.archived && t >= h.startDate && (h.log[t] || (isWeekly(h) ? weekCount(h, t) < (h.freq as { times: number }).times : (h.freq.type === 'daily' || (h.freq.type === 'weekdays' && h.freq.days.includes(dow(t)))))));
-  const todayTasks = tasks.filter(x => (x.date === t || (!x.done && ((x.date && x.date < t) || (x.deadline && x.deadline <= t)))) && (!x.done || x.doneAt === t || x.date === t));
+  const todayTasks = tasks.filter(x => x.todo ? x.todo === 'today' && (!x.done || x.doneAt === t) : (x.date === t || (!x.done && ((x.date && x.date < t) || (x.deadline && x.deadline <= t)))) && (!x.done || x.doneAt === t || x.date === t));
   const rts = routinesFor(routines, t), next = goals.filter(g => g.status !== 'completed' && g.deadline).sort((a, b) => a.deadline!.localeCompare(b.deadline!)).slice(0, 4);
   const elapsed = loc.phase === 'before' ? 0 : loc.phase === 'after' ? 365 : loc.phase === 'celebration' ? 365 : (loc.tree.n - 1) * 28 + loc.day;
   const empty = !goals.length && !habits.length;

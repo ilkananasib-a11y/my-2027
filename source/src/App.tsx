@@ -1,7 +1,7 @@
 import { setLang, T } from './lib/i18n';
 import { LangSwitch } from './components/LangSwitch';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, CalendarDays, CloudOff, Home, Images, ListChecks, Menu, NotebookPen, Repeat, Settings2, Target, TreeDeciduous, Trophy, Wallet, X } from 'lucide-react';
+import { BookOpen, CalendarDays, CloudOff, Home, Images, ListChecks, Menu, NotebookPen, Repeat, Settings2, SquareCheckBig, Target, TreeDeciduous, Trophy, Wallet, X } from 'lucide-react';
 import { act, useSettings, useStore } from './lib/store';
 import { BADGES } from './lib/badges';
 import { chain } from './lib/stats';
@@ -14,6 +14,7 @@ import Goals, { GoalDetail } from './pages/Goals';
 import Habits from './pages/Habits';
 import Routines from './pages/Routines';
 import Planner from './pages/Planner';
+import Todo from './pages/Todo';
 import Money from './pages/Money';
 import StudyPage, { StudyDetail } from './pages/StudyPage';
 import Vision from './pages/Vision';
@@ -22,7 +23,7 @@ import Wins from './pages/Wins';
 import Setup from './pages/Setup';
 
 export const go = (to: string) => { if (location.hash !== '#' + to) location.hash = to; };
-const NAV: [string, string, typeof Home][] = [['home', 'Home', Home], ['tree', 'Life tree', TreeDeciduous], ['goals', 'Goals', Target], ['habits', 'Habits', Repeat], ['routines', 'Routines', ListChecks], ['planner', 'Planner', CalendarDays], ['money', 'Money', Wallet], ['study', 'Study', BookOpen], ['vision', 'Vision board', Images], ['journal', 'Journal', NotebookPen], ['wins', 'Achievements', Trophy], ['setup', 'Setup', Settings2]];
+const NAV: [string, string, typeof Home][] = [['home', 'Home', Home], ['tree', 'Life tree', TreeDeciduous], ['goals', 'Goals', Target], ['habits', 'Habits', Repeat], ['routines', 'Routines', ListChecks], ['todo', 'To-do', SquareCheckBig], ['planner', 'Planner', CalendarDays], ['money', 'Money', Wallet], ['study', 'Study', BookOpen], ['vision', 'Vision board', Images], ['journal', 'Journal', NotebookPen], ['wins', 'Achievements', Trophy], ['setup', 'Setup', Settings2]];
 
 function useRoute() { const [h, set] = useState(location.hash.slice(1)); useEffect(() => { const f = () => set(location.hash.slice(1)); addEventListener('hashchange', f); return () => removeEventListener('hashchange', f); }, []); const i = h.indexOf('-'); return i < 0 ? [h || 'home', ''] : [h.slice(0, i), h.slice(i + 1)]; }
 function useTheme() {
@@ -58,7 +59,7 @@ export default function App() {
   useEffect(() => { if (more) sheet.current?.showModal(); else sheet.current?.close(); }, [more]);
   useEffect(() => { const i = setInterval(() => tick(today()), 30000); return () => clearInterval(i); }, []); // roll over at midnight
   useEffect(() => { if (sync === 'synced') void uploadPending(); }, [sync === 'synced']);
-  const view = page === 'tree' ? <TreePage month={Number(id) >= 1 && Number(id) <= 13 ? Number(id) : undefined} /> : page === 'goals' ? <Goals /> : page === 'goal' ? <GoalDetail key={id} id={id} /> : page === 'habits' ? <Habits /> : page === 'routines' ? <Routines /> : page === 'planner' ? <Planner /> : page === 'money' ? <Money /> : page === 'study' ? (id ? <StudyDetail key={id} id={id} /> : <StudyPage />) : page === 'vision' ? <Vision /> : page === 'journal' ? <Journal /> : page === 'wins' ? <Wins /> : page === 'setup' ? <Setup /> : <Dashboard />;
+  const view = page === 'tree' ? <TreePage month={Number(id) >= 1 && Number(id) <= 13 ? Number(id) : undefined} /> : page === 'goals' ? <Goals /> : page === 'goal' ? <GoalDetail key={id} id={id} /> : page === 'habits' ? <Habits /> : page === 'routines' ? <Routines /> : page === 'planner' ? <Planner /> : page === 'todo' ? <Todo /> : page === 'money' ? <Money /> : page === 'study' ? (id ? <StudyDetail key={id} id={id} /> : <StudyPage />) : page === 'vision' ? <Vision /> : page === 'journal' ? <Journal /> : page === 'wins' ? <Wins /> : page === 'setup' ? <Setup /> : <Dashboard />;
   const cur = page === 'goal' ? 'goals' : NAV.some(n => n[0] === page) ? page : 'home';
   const status = !ok ? T('Storage is blocked') : sync === 'saving' ? T('Saving…') : sync === 'synced' ? T('Saved') : sync === 'connecting' ? T('Connecting…') : sync === 'error' ? T('Saved on this device only') : T('Saved in this browser');
   const item = ([k, n, I]: (typeof NAV)[number]) => <button key={k} type="button" aria-current={cur === k ? 'page' : undefined} onClick={() => { go(k); setMore(false); }} className={cx('flex min-h-11 w-full items-center gap-3 rounded-2xl px-3.5 text-left font-bold transition', cur === k ? 'bg-card text-text shadow-soft' : 'hover:bg-card/50')}><I size={20} />{T(n)}</button>;

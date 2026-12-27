@@ -39,6 +39,7 @@ export interface Routine extends Base {
 export interface Task extends Base {
   title: string; notes: string; date?: ISODate; deadline?: ISODate; priority: Priority;
   done: boolean; doneAt?: ISODate; order: number;
+  /** set on items of the To-do page; the planner leaves them out */ todo?: 'today' | 'later';
 }
 export interface CalEvent extends Base { title: string; date: ISODate; time: string; color: string; notes: string }
 
