@@ -41,7 +41,7 @@ export function PaymentsCard({ m }: { m: string }) {
   return <Card className="mb-5"><H2 right={<Btn small onClick={() => setForm(true)}><Plus size={16} />{T('Add payment')}</Btn>}>{T('Monthly payments')}</H2>
     {rows.length > 0 && <div className="mb-3"><p className="mb-2">{T('{0} of {1} paid', M(done), M(total))}</p><Bar h={12} color="#a9d98b" value={(done / total) * 100} label={T('Monthly payments')} /></div>}
     {rows.map(({ p, due, paid }) => <div key={p.id} className="flex items-center gap-2 border-t border-line py-1.5"><Tick on={paid} size={26} label={T('{0}, paid', p.name)} onClick={() => togglePaid(p.id, m)} /><button type="button" onClick={() => setForm(p)} className="flex flex-1 items-center gap-3 rounded-2xl px-1 py-2 text-left hover:bg-tint"><span className="text-2xl">{p.emoji}</span><span className="flex-1"><b className={cx('block break-words', paid && 'text-soft line-through')}>{p.name}</b><span className={cx('text-sm', !paid && due < t ? 'font-bold text-[var(--bad)]' : 'text-soft')}>{fmt(due)} · {note(p, due, paid)}</span></span><b className="tabular-nums">{M(p.amount)}</b><Pencil size={15} className="text-soft" /></button></div>)}
-    {!rows.length && <p className="text-soft">{all.length ? T('No payments in this month.') : T('Rent, a loan, a phone bill. Add each one once and it comes back every month.')}</p>}
+    {!rows.length && all.length > 0 && <p className="text-soft">{T('No payments in this month.')}</p>}
     {form && <PaymentForm p={form === true ? undefined : form} onClose={() => setForm(null)} />}
   </Card>;
 }
