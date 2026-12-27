@@ -35,10 +35,13 @@ export const kvSet = async (k: string, v: unknown): Promise<boolean> => { try { 
 let dirty: Dirty = {};
 let owner: string | undefined;
 const mainKey = () => 'state';
-let localTimer = 0;
+let localTimer = 0, waiting = false;
+/** Other open tabs of the planner. Each keeps the whole planner in memory, so it re-reads after another one saves. */
+const tabs = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('my-2027');
 const saveLocal = (now = false) => {
   clearTimeout(localTimer);
-  const go = async () => { const ok = await kvSet(mainKey(), { data: useStore.getState().data, dirty, uid: owner } satisfies Saved); if (ok !== useStore.getState().storageOk) useStore.setState({ storageOk: ok }); };
+  waiting = true;
+  const go = async () => { waiting = false; const ok = await kvSet(mainKey(), { data: useStore.getState().data, dirty, uid: owner } satisfies Saved); if (ok) tabs?.postMessage('saved'); if (ok !== useStore.getState().storageOk) useStore.setState({ storageOk: ok }); };
   if (now) void go(); else localTimer = window.setTimeout(go, 120);
 };
 
@@ -172,8 +175,10 @@ export async function boot() {
   // On a new device wait for the saved planner before showing an empty one.
   if (s?.data || !(window as any).claude?.use) useStore.setState({ ready: true });
   else setTimeout(() => useStore.setState({ ready: true }), 10000);
+  if (tabs) tabs.onmessage = async () => { if (waiting) return; const n = await kvGet<Saved>(mainKey()); if (n?.data && !waiting) { dirty = n.dirty ?? {}; useStore.setState({ data: { ...emptyData(), ...n.data } }); } };
   void connect();
-  addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { saveLocal(true); void flush(); } });
+  // Only unsaved changes are written on the way out: an idle tab must not put its older copy over a newer one.
+  addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { if (waiting) saveLocal(true); void flush(); } });
   addEventListener('online', () => { retry = 0; scheduleFlush(50); });
   setTimeout(dailySnapshot, 8000);
 }
