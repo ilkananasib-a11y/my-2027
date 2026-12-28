@@ -12,3 +12,10 @@ class Guard extends Component<{ children: ReactNode }, { err?: Error }> {
 function Root() { return useStore(s => s.ready) ? <App /> : <div id="boot">{T('Waking up your tree…')}</div>; }
 createRoot(document.getElementById('root')!).render(<Guard><Root /></Guard>);
 void boot();
+
+// Cmd/Ctrl+A selects the text of the field being edited, never the whole page.
+addEventListener('keydown', e => {
+  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || (e.code !== 'KeyA' && e.key.toLowerCase() !== 'a')) return;
+  const el = e.target as HTMLElement;
+  if (!el.closest?.('input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]), textarea, [contenteditable=true]')) e.preventDefault();
+});
