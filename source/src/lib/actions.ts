@@ -35,9 +35,10 @@ export function toggleLeaf(id: string, d: ISODate) {
 }
 export function updateGoal(g: Goal, part: Partial<Goal>) {
   const n = { ...g, ...part }, was = goalProgress(g);
-  if (part.status === undefined) {
+  // The status follows the numbers. Only a goal with nothing to count is finished by hand.
+  if (part.status === undefined && !(n.mode === 'milestones' && !n.milestones.length)) {
     const p = goalProgress({ ...n, status: 'in-progress' });
-    if (p >= 100) n.status = 'completed'; else if (g.status === 'completed') n.status = 'in-progress'; else if (p > 0) n.status = 'in-progress';
+    n.status = p >= 100 ? 'completed' : p > 0 ? 'in-progress' : 'not-started';
   }
   if (n.status === 'completed' && g.status !== 'completed') { n.completedAt = today(); act().put('goals', n); act().celebrate(T('Goal completed: {0}', n.title)); return; }
   if (n.status !== 'completed') delete n.completedAt;

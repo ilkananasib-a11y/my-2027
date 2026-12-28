@@ -38,7 +38,7 @@ function useTheme() {
 /** Gives a badge the first time its real condition is met. */
 function useBadges() {
   const data = useStore(s => s.data), sync = useStore(s => s.sync), ready = useStore(s => s.ready);
-  useEffect(() => { if (!ready || sync === 'connecting') return; const t = setTimeout(() => { const d = act().data, won = BADGES.filter(b => !d.badges[b.id] && b.value(d) >= b.goal); won.forEach(b => act().put('badges', { id: b.id, createdAt: Date.now(), on: today() })); if (won.length) act().celebrate(won.length === 1 ? T('New badge: {0}', T(won[0].name)) : T('{0} new badges', won.length)); }, 1300); return () => clearTimeout(t); }, [data, sync, ready]);
+  useEffect(() => { if (!ready || sync === 'connecting') return; const t = setTimeout(() => { const d = act().data, won = BADGES.filter(b => !d.badges[b.id] && b.value(d) >= b.goal); BADGES.filter(b => d.badges[b.id]?.on === today() && b.value(d) < b.goal).forEach(b => act().del('badges', b.id)); won.forEach(b => act().put('badges', { id: b.id, createdAt: Date.now(), on: today() })); if (won.length) act().celebrate(won.length === 1 ? T('New badge: {0}', T(won[0].name)) : T('{0} new badges', won.length)); }, 1300); return () => clearTimeout(t); }, [data, sync, ready]);
 }
 function Falling() {
   const n = useStore(s => s.party), [on, setOn] = useState(0);
