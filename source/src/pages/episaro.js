@@ -7,7 +7,8 @@
    {kind:"episode", folder, no, title, status, script}
    {kind:"item", folder, episode, type, title, text, refs, clip, done, order, files:[{key, name, ct, size}]}
    refs: ids of the items whose first picture goes with a prompt, in the order to attach them, separated by commas
-   clip: on a voice line, the id of the clip it belongs to; it is then shown inside that clip
+   clip: on a voice line, the id of the clip it belongs to; it is then shown inside that clip;
+         a second "video" item with it is that clip's backup prompt, and a "file" item with it a picture for that prompt
    episode "" on an item means material for the whole series. File contents are kept as Blobs under "f:" + key. */
 import { createStore, delMany, entries, get as idbGet, set as idbSet, setMany } from 'idb-keyval';
 
@@ -69,7 +70,7 @@ const find = id => docs?.find(d => d.id === id);
 const folders = () => (docs || []).filter(d => d.kind === "folder").sort(byOrder);
 const episodes = f => (docs || []).filter(d => d.kind === "episode" && d.folder === f).sort((a, b) => (+a.no || 0) - (+b.no || 0));
 const items = (f, e) => (docs || []).filter(d => d.kind === "item" && d.folder === f && (e === undefined || (d.episode || "") === e)).sort(byOrder);
-const isPrompt = i => i.type === "image" || i.type === "video";
+const isPrompt = i => i.type === "image" || i.type === "video" && !inClip(i);
 const progress = list => { const p = list.filter(isPrompt); return [p.filter(i => i.done).length, p.length] };
 
 /* Files */
@@ -252,7 +253,7 @@ function folderView(f) {
   out.push(["story", `<section class="card ep-card"><div class="ep-row"><h2>Hekayə</h2>${f.story ? btn("copy-story", "Kopyala", { d: f.id, icon: "copy" }) : ""}</div>${textBlock("s" + f.id, f.story, "Hekayənin qısa məzmunu hələ yazılmayıb. “Düzəlt” düyməsi ilə əlavə et.")}</section>`]);
   const row = (to, no, title, sub, p) => `<button type="button" class="ep-ep" data-act="go" data-v="${esc(to)}"><span class="ep-no" style="--f:${color(f)}">${esc(no)}</span><span class="ep-grow"><strong>${esc(title)}</strong><span class="ep-soft">${esc(sub)}</span></span><span class="ep-prog">${bar(p)}</span>${icon("go")}</button>`;
   out.push(["gen", `<h2 class="ep-h2">Bütün serial üçün</h2><div class="card ep-list">${row(`episaro-${f.id}-umumi`, "★", "Ümumi materiallar", `Obrazlar, məkanlar, səslər (${gen.length})`, progress(gen))}</div>`]);
-  out.push(["eps", `<h2 class="ep-h2">Bölümlər</h2>${eps.length ? `<div class="card ep-list">${eps.map(e => row(`episaro-${f.id}-${e.id}`, e.no, e.title || `${e.no}-ci bölüm`, `${items(f.id, e.id).filter(i => i.type === "video").length} klip`, progress(items(f.id, e.id)))).join("")}</div>` : `<div class="ep-empty"><p>Bölüm yoxdur. Birincini əlavə et, ssenarisini və promptlarını içinə yığ.</p>${btn("new-episode", "Yeni bölüm", { d: f.id, icon: "plus", cls: "ep-main" })}</div>`}`]);
+  out.push(["eps", `<h2 class="ep-h2">Bölümlər</h2>${eps.length ? `<div class="card ep-list">${eps.map(e => row(`episaro-${f.id}-${e.id}`, e.no, e.title || `${e.no}-ci bölüm`, `${items(f.id, e.id).filter(i => i.type === "video" && !inClip(i)).length} klip`, progress(items(f.id, e.id)))).join("")}</div>` : `<div class="ep-empty"><p>Bölüm yoxdur. Birincini əlavə et, ssenarisini və promptlarını içinə yığ.</p>${btn("new-episode", "Yeni bölüm", { d: f.id, icon: "plus", cls: "ep-main" })}</div>`}`]);
   return out;
 }
 function fileHtml(i, f, n) {
@@ -272,15 +273,18 @@ function refsHtml(i) {
   }).join("")}</ol></div>`;
 }
 /* The lines spoken in a clip, opened with a button on its card. */
-const inClip = i => i.type === "voice" && i.clip && (c => c?.type === "video" && (c.episode || "") === (i.episode || ""))(find(i.clip));
-const linesOf = c => items(c.folder, c.episode || "").filter(i => i.clip === c.id && inClip(i));
+const inClip = i => !!i.clip && ["voice", "video", "file"].includes(i.type) && (c => c?.type === "video" && !c.clip && (c.episode || "") === (i.episode || ""))(find(i.clip));
+const partsOf = (c, type) => items(c.folder, c.episode || "").filter(i => i.clip === c.id && i.type === type && inClip(i));
+const linesOf = c => partsOf(c, "voice");
 function linesHtml(c) {
   const list = linesOf(c);
   return `<div class="ep-lines">${list.map(i => `<div class="ep-line"><div class="ep-row"><b>${esc((i.title || "").replace(/^Klip \d+ · /, ""))}</b><div class="ep-acts">${btn("edit-item", "", { d: i.id, icon: "edit", label: "Düzəlt" })}${i.text ? btn("copy", "Kopyala", { d: i.id, icon: "copy" }) : ""}</div></div>${i.text ? `<div class="ep-text">${esc(i.text)}</div>` : ""}${i.files?.length ? `<div class="ep-files">${i.files.map((x, k) => fileHtml(i, x, k)).join("")}</div>` : ""}</div>`).join("") || `<p class="ep-soft">Bu klipdə dialoq yoxdur.</p>`}${btn("new-line", "Dialoq əlavə et", { d: c.id, icon: "plus" })}</div>`;
 }
+/* A second prompt for the same clip, for when the main one fails; it isn't counted or ticked. */
+const backupHtml = b => `<section class="ep-backup"><div class="ep-row"><h4>${esc(b.title || "Ehtiyat prompt")}</h4><div class="ep-acts">${btn("edit-item", "", { d: b.id, icon: "edit", label: "Düzəlt" })}${b.text ? btn("copy", "Kopyala", { d: b.id, icon: "copy" }) : ""}</div></div>${b.text ? textBlock(b.id, b.text, "") : ""}${refsHtml(b)}${b.files?.length ? `<div class="ep-files">${b.files.map((x, k) => fileHtml(b, x, k)).join("")}</div>` : ""}</section>`;
 function itemHtml(i, pos, n) {
   const clip = i.type === "video", shown = clip && open.has("v" + i.id);
-  return `<article class="card ep-card ep-item ${i.done ? "ep-done" : ""}"><div class="ep-row"><h3>${isPrompt(i) ? `<span class="ep-num">${pos + 1}</span>` : ""}${esc(i.title || "Adsız")}</h3><div class="ep-acts">${isPrompt(i) ? `<label class="ep-check"><input type="checkbox" data-act="done" data-id="${esc(i.id)}" ${i.done ? "checked" : ""}> Yaradıldı</label>` : ""}${btn("up", "", { d: i.id, icon: "up", label: "Yuxarı", off: !pos })}${btn("down", "", { d: i.id, icon: "down", label: "Aşağı", off: pos === n - 1 })}${btn("edit-item", "", { d: i.id, icon: "edit", label: "Düzəlt" })}${clip ? btn("toggle", shown ? "Dialoqları bağla" : `Dialoqlar (${linesOf(i).length})`, { d: "v" + i.id }) : ""}${i.text ? btn("copy", "Kopyala", { d: i.id, icon: "copy", cls: "ep-main" }) : ""}</div></div>${shown ? linesHtml(i) : ""}${i.text ? textBlock(i.id, i.text, "") : ""}${refsHtml(i)}${i.files?.length ? `<div class="ep-files">${i.files.map((x, k) => fileHtml(i, x, k)).join("")}</div>` : ""}</article>`;
+  return `<article class="card ep-card ep-item ${i.done ? "ep-done" : ""}"><div class="ep-row"><h3>${isPrompt(i) ? `<span class="ep-num">${pos + 1}</span>` : ""}${esc(i.title || "Adsız")}</h3><div class="ep-acts">${isPrompt(i) ? `<label class="ep-check"><input type="checkbox" data-act="done" data-id="${esc(i.id)}" ${i.done ? "checked" : ""}> Yaradıldı</label>` : ""}${btn("up", "", { d: i.id, icon: "up", label: "Yuxarı", off: !pos })}${btn("down", "", { d: i.id, icon: "down", label: "Aşağı", off: pos === n - 1 })}${btn("edit-item", "", { d: i.id, icon: "edit", label: "Düzəlt" })}${clip ? btn("toggle", shown ? "Dialoqları bağla" : `Dialoqlar (${linesOf(i).length})`, { d: "v" + i.id }) : ""}${i.text ? btn("copy", "Kopyala", { d: i.id, icon: "copy", cls: "ep-main" }) : ""}</div></div>${shown ? linesHtml(i) : ""}${i.text ? textBlock(i.id, i.text, "") : ""}${refsHtml(i)}${i.files?.length ? `<div class="ep-files">${i.files.map((x, k) => fileHtml(i, x, k)).join("")}</div>` : ""}${clip ? partsOf(i, "video").map(backupHtml).join("") : ""}</article>`;
 }
 let onlyLeft = store.get("episaro-left") === "1";
 function episodeView(f, e) {
@@ -328,7 +332,7 @@ const CSS = `
 .ep-files{display:flex;flex-wrap:wrap;gap:12px;margin-top:14px}.ep-file{width:170px;display:grid;grid-template-columns:1fr auto;gap:4px;align-items:center}.ep-file>.ep-thumb,.ep-file>video{grid-column:1/-1}
 .ep-thumb img,.ep-file video{width:100%;height:220px;object-fit:cover;border-radius:14px;background:var(--line)}.ep-file video{object-fit:contain;background:#000}
 .ep-lines{display:grid;gap:10px;justify-items:start;margin-top:12px;padding:14px;border-radius:18px;background:var(--tint)}.ep-line{width:100%;padding:8px 8px 14px 16px;border-radius:14px;background:var(--card)}.ep-line .ep-text{margin-top:4px}.ep-line .ep-row>b{flex:1 1 180px}
-.ep-refs{margin-top:16px}.ep-refs ol{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:12px;margin:8px 0 0;padding:0;list-style:none;max-width:700px}.ep-refs li{position:relative;display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 4px}.ep-refs .ep-num{position:absolute;top:8px;left:8px;margin:0;z-index:1;pointer-events:none}.ep-refs .ep-thumb{grid-column:1/-1;aspect-ratio:9/16;border-radius:14px;overflow:hidden;background:var(--line)}.ep-refs .ep-thumb img{height:100%}.ep-await{order:-1;grid-column:1/-1;aspect-ratio:9/16;display:grid;place-items:center;padding:14px;text-align:center;border:2px dashed var(--line);border-radius:14px}.ep-refs b{font-size:14px;overflow-wrap:anywhere}
+.ep-backup{margin-top:22px;padding:14px 16px 18px;border-radius:18px;background:var(--tint)}.ep-backup h4{font:600 17px var(--font-display)}.ep-refs{margin-top:16px}.ep-refs ol{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:12px;margin:8px 0 0;padding:0;list-style:none;max-width:700px}.ep-refs li{position:relative;display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 4px}.ep-refs .ep-num{position:absolute;top:8px;left:8px;margin:0;z-index:1;pointer-events:none}.ep-refs .ep-thumb{grid-column:1/-1;aspect-ratio:9/16;border-radius:14px;overflow:hidden;background:var(--line)}.ep-refs .ep-thumb img{height:100%}.ep-await{order:-1;grid-column:1/-1;aspect-ratio:9/16;display:grid;place-items:center;padding:14px;text-align:center;border:2px dashed var(--line);border-radius:14px}.ep-refs b{font-size:14px;overflow-wrap:anywhere}
 .ep-wide{width:auto;display:flex;flex-wrap:wrap;gap:10px}.ep-wide audio{height:44px;max-width:100%}.ep-fname{font-size:14px;overflow-wrap:anywhere}
 .ep-empty{padding:36px 22px;text-align:center;border:2px dashed var(--line);border-radius:24px;display:grid;gap:12px;justify-items:center}.ep-pad{padding:4px 2px}
 .ep-dlg{margin:auto;width:min(720px,calc(100% - 24px));max-height:calc(100dvh - 24px);padding:24px;border-radius:28px;background:var(--bg);color:var(--ink);overflow-y:auto}.ep-dlg form{display:grid;gap:14px}
@@ -486,7 +490,7 @@ export function mount(root, sub) {
     });
   };
   async function move(i, dir) {
-    const l = items(i.folder, i.episode || "").filter(x => x.type === i.type), at = l.findIndex(x => x.id === i.id), o = l[at + dir]; if (!o) return;
+    const l = items(i.folder, i.episode || "").filter(x => x.type === i.type && !inClip(x)), at = l.findIndex(x => x.id === i.id), o = l[at + dir]; if (!o) return;
     l.splice(at, 1); l.splice(at + dir, 0, i);
     const before = Number(l[at + dir - 1]?.order), after = Number(l[at + dir + 1]?.order);
     const order = Number.isFinite(before) && Number.isFinite(after) ? (before + after) / 2 : Number.isFinite(before) ? before + 1 : after - 1;
