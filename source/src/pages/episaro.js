@@ -290,7 +290,7 @@ function episodeView(f, e) {
   if (p[1]) out.push(["prog", `<div class="ep-progress">${bar(p)}<label class="ep-check"><input type="checkbox" data-act="left" ${onlyLeft ? "checked" : ""}> Yalnız qalanlar</label></div>`]);
   for (const [type, plural, one, hint] of KINDS) {
     const list = all.filter(i => (KINDS.some(k => k[0] === i.type) ? i.type : "note") === type && !inClip(i));
-    if (e && !list.length && (type === "image" || type === "voice")) continue; // an episode shows these only when something is in them
+    if (!list.length && (type === "note" || e && (type === "image" || type === "voice"))) continue; // shown only when something is in them
     const shown = list.filter(i => !(onlyLeft && p[1] && isPrompt(i) && i.done));
     out.push(["h-" + type, `<div class="ep-sec"><div><h2>${plural}${list.length ? ` <span class="ep-soft">${list.length}</span>` : ""}</h2>${list.length ? "" : `<p class="ep-soft">${hint}</p>`}</div>${btn("new-item", one + " əlavə et", { d: where, v: type, icon: "plus" })}</div>`]);
     shown.forEach(i => out.push(["i-" + i.id, itemHtml(i, list.indexOf(i), list.length)]));
@@ -480,7 +480,7 @@ export function mount(root, sub) {
     const t = i?.type || type, k = KINDS.find(x => x[0] === t) || KINDS[4];
     editor({
       key: i?.id || `new-${t}-${folder}-${episode}${clip || ""}`, title: i ? `${k[2]}: ${i.title || ""}` : `Yeni: ${k[2].toLocaleLowerCase("az")}`, files: i?.files || [],
-      fields: [{ name: "title", label: "Ad", value: i?.title, need: true, hint: { voice: "Məsələn, Qiz_ses", video: "Məsələn, Klip 1", image: "Məsələn, @qiz" }[t] || "" }, { name: "type", label: "Növ", kind: "select", options: KINDS.map(x => [x[0], x[2]]), value: t }, { name: "episode", label: "Harada", kind: "select", options: [["", "Ümumi materiallar"], ...episodes(folder).map(e => [e.id, `${e.no}. ${e.title || "bölüm"}`])], value: episode }, { name: "text", label: isPrompt({ type: t }) ? "Prompt" : "Mətn", kind: "area", value: i?.text, hint: t === "voice" ? "Əsas səs, səsin təsviri, sınaq cümləsi" : "" }],
+      fields: [{ name: "title", label: "Ad", value: i?.title, need: true, hint: { voice: "Məsələn, Qiz_ses", video: "Məsələn, Klip 1", image: "Məsələn, @qiz" }[t] || "" }, { name: "type", label: "Növ", kind: "select", options: KINDS.filter(x => x[0] !== "note" || t === "note").map(x => [x[0], x[2]]), value: t }, { name: "episode", label: "Harada", kind: "select", options: [["", "Ümumi materiallar"], ...episodes(folder).map(e => [e.id, `${e.no}. ${e.title || "bölüm"}`])], value: episode }, { name: "text", label: isPrompt({ type: t }) ? "Prompt" : "Mətn", kind: "area", value: i?.text, hint: t === "voice" ? "Əsas səs, səsin təsviri, sınaq cümləsi" : "" }],
       del: i && { ask: "Bu material fayllarla birlikdə silinəcək. Geri qaytarmaq olmur.", run: () => removeAll([i]) },
       save: async (v, files) => { const data = { title: v.title.trim(), type: v.type, episode: v.episode, text: v.text, files }; if (i) await patch(i.id, data); else await write([{ id: newId(), kind: "item", folder, done: false, order: Date.now(), ...(clip ? { clip } : {}), ...data }]) },
     });
