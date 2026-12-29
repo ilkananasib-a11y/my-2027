@@ -5,7 +5,8 @@
    One record per thing:
    {kind:"folder", title, type, color, story, order}
    {kind:"episode", folder, no, title, status, script}
-   {kind:"item", folder, episode, type, title, text, done, order, files:[{key, name, ct, size}]}
+   {kind:"item", folder, episode, type, title, text, refs, done, order, files:[{key, name, ct, size}]}
+   refs: ids of the items whose first picture goes with a prompt, in the order to attach them, separated by commas
    episode "" on an item means material for the whole series. File contents are kept as Blobs under "f:" + key. */
 import { createStore, delMany, entries, get as idbGet, set as idbSet, setMany } from 'idb-keyval';
 
@@ -111,7 +112,7 @@ async function buildPack() {
   parts.push("}}");
   return new Blob(parts, { type: "application/json" });
 }
-const STR = { folder: ["title", "type", "story"], episode: ["folder", "title", "status", "script"], item: ["folder", "episode", "type", "title", "text"] };
+const STR = { folder: ["title", "type", "story"], episode: ["folder", "title", "status", "script"], item: ["folder", "episode", "type", "title", "text", "refs"] };
 const NUM = { folder: ["color", "order"], episode: ["no"], item: ["order"] };
 /* Checks the whole pack before anything is saved. A record already here keeps its files and its "done" tick unless the pack brings its own. */
 async function readPack(text) {
@@ -150,6 +151,7 @@ async function readPack(text) {
 const SEALED = "./episaro.sealed.json", RSA = { name: "RSA-OAEP", hash: "SHA-256" };
 const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 let sealed = null, lock = "", lastSync = 0, away = 0, notify = null, syncing = null; // lock: "", "locked", "open"
+const SHAPE = 2; // raise it when records get a new field: a cached older page may have taken the same version without it
 const editing = () => !!document.querySelector(".ep-dlg[open]");
 function sync(force) {
   return syncing ||= (async () => {
@@ -184,7 +186,7 @@ async function take(priv, force) {
   const pack = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes(j.iv) }, await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]), bytes(j.data))));
   await load();
   const missing = () => { away = pack.docs.filter(d => !find(d.id)).length };
-  if (base.stamp === j.stamp && !force) { missing(); return 0 }
+  if (base.stamp === j.stamp && base.shape === SHAPE && !force) { missing(); return 0 }
   if (editing()) { lastSync = 0; return 0 } // an open editor would write its old text back; the next visit takes the update
   const ids = new Map(docs.map(d => [d.id, d])), out = [], next = {}, dropped = [];
   for (const kind of ["folder", "episode", "item"]) for (const p of pack.docs) {
@@ -215,7 +217,7 @@ async function take(priv, force) {
   // Taken off the site: goes from here too, unless something was added to it here.
   const gone = (pack.removed || []).map(id => ids.get(id)).filter(d => d && base.docs[d.id] && !d.done && (d.files || []).every(f => base.docs[d.id].files?.some(b => b.key === f.key)) && [...STR[d.kind], ...NUM[d.kind]].every(k => base.docs[d.id][k] === undefined || base.docs[d.id][k] === d[k])
     && ![...ids.values()].some(x => (x.folder === d.id || x.episode === d.id) && !pack.removed.includes(x.id)));
-  await write(out, [["p:base", { stamp: j.stamp, docs: next }]]);
+  await write(out, [["p:base", { stamp: j.stamp, shape: SHAPE, docs: next }]]);
   await dropFiles([...dropped, ...gone.flatMap(d => d.files || [])]);
   if (gone.length) { await delMany(gone.map(d => "d:" + d.id), idb); docs = docs.filter(d => !gone.includes(d)); tell() }
   missing();
@@ -261,8 +263,16 @@ function fileHtml(i, f, n) {
   if (f.ct?.startsWith("video/")) return `<div class="ep-file"><video controls preload="metadata" playsinline ${u ? `src="${u}"` : ""}></video>${cap}${save}</div>`;
   return `<div class="ep-file ep-wide">${icon("doc")}${cap}${save}</div>`;
 }
+/* The pictures to attach with a prompt, numbered in order. */
+function refsHtml(i) {
+  if (!i.refs) return "";
+  return `<div class="ep-refs"><p class="ep-soft">Şəkillər, bu sıra ilə əlavə et:</p><ol>${i.refs.split(",").map((id, n) => {
+    const r = find(id), f = r?.files?.find(x => x.ct?.startsWith("image/")), at = r && f ? `${r.id}:${r.files.indexOf(f)}` : "", u = f && url(f);
+    return `<li><span class="ep-num">${n + 1}</span>${f ? `<button type="button" class="ep-thumb" data-act="view" data-id="${esc(at)}" aria-label="${esc(f.name)} şəklini böyüt">${u ? `<img src="${u}" alt="">` : ""}</button><b>${esc(f.name.replace(/\.[^.]+$/, ""))}</b>${btn("save", "", { d: at, icon: "save", label: `${f.name} faylını yüklə` })}` : `<b>Şəkil silinib</b>`}</li>`;
+  }).join("")}</ol></div>`;
+}
 function itemHtml(i, pos, n) {
-  return `<article class="card ep-card ep-item ${i.done ? "ep-done" : ""}"><div class="ep-row"><h3>${isPrompt(i) ? `<span class="ep-num">${pos + 1}</span>` : ""}${esc(i.title || "Adsız")}</h3><div class="ep-acts">${isPrompt(i) ? `<label class="ep-check"><input type="checkbox" data-act="done" data-id="${esc(i.id)}" ${i.done ? "checked" : ""}> Yaradıldı</label>` : ""}${btn("up", "", { d: i.id, icon: "up", label: "Yuxarı", off: !pos })}${btn("down", "", { d: i.id, icon: "down", label: "Aşağı", off: pos === n - 1 })}${btn("edit-item", "", { d: i.id, icon: "edit", label: "Düzəlt" })}${i.text ? btn("copy", "Kopyala", { d: i.id, icon: "copy", cls: "ep-main" }) : ""}</div></div>${i.text ? textBlock(i.id, i.text, "") : ""}${i.files?.length ? `<div class="ep-files">${i.files.map((x, k) => fileHtml(i, x, k)).join("")}</div>` : ""}</article>`;
+  return `<article class="card ep-card ep-item ${i.done ? "ep-done" : ""}"><div class="ep-row"><h3>${isPrompt(i) ? `<span class="ep-num">${pos + 1}</span>` : ""}${esc(i.title || "Adsız")}</h3><div class="ep-acts">${isPrompt(i) ? `<label class="ep-check"><input type="checkbox" data-act="done" data-id="${esc(i.id)}" ${i.done ? "checked" : ""}> Yaradıldı</label>` : ""}${btn("up", "", { d: i.id, icon: "up", label: "Yuxarı", off: !pos })}${btn("down", "", { d: i.id, icon: "down", label: "Aşağı", off: pos === n - 1 })}${btn("edit-item", "", { d: i.id, icon: "edit", label: "Düzəlt" })}${i.text ? btn("copy", "Kopyala", { d: i.id, icon: "copy", cls: "ep-main" }) : ""}</div></div>${refsHtml(i)}${i.text ? textBlock(i.id, i.text, "") : ""}${i.files?.length ? `<div class="ep-files">${i.files.map((x, k) => fileHtml(i, x, k)).join("")}</div>` : ""}</article>`;
 }
 let onlyLeft = store.get("episaro-left") === "1";
 function episodeView(f, e) {
@@ -308,6 +318,7 @@ const CSS = `
 .ep-progress{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin-top:20px}.ep-progress .ep-bar{flex:1 1 160px}
 .ep-files{display:flex;flex-wrap:wrap;gap:12px;margin-top:14px}.ep-file{width:170px;display:grid;grid-template-columns:1fr auto;gap:4px;align-items:center}.ep-file>.ep-thumb,.ep-file>video{grid-column:1/-1}
 .ep-thumb img,.ep-file video{width:100%;height:220px;object-fit:cover;border-radius:14px;background:var(--line)}.ep-file video{object-fit:contain;background:#000}
+.ep-refs{margin-top:10px}.ep-refs ol{display:flex;flex-wrap:wrap;gap:10px;margin:8px 0 0;padding:0;list-style:none}.ep-refs li{display:flex;align-items:center;gap:8px;padding:6px 4px 6px 10px;border:1.5px solid var(--line);border-radius:16px}.ep-refs .ep-num{margin:0}.ep-refs .ep-thumb img{width:44px;height:58px;border-radius:9px;object-position:top}
 .ep-wide{width:auto;display:flex;flex-wrap:wrap;gap:10px}.ep-wide audio{height:44px;max-width:100%}.ep-fname{font-size:14px;overflow-wrap:anywhere}
 .ep-empty{padding:36px 22px;text-align:center;border:2px dashed var(--line);border-radius:24px;display:grid;gap:12px;justify-items:center}.ep-pad{padding:4px 2px}
 .ep-dlg{margin:auto;width:min(720px,calc(100% - 24px));max-height:calc(100dvh - 24px);padding:24px;border-radius:28px;background:var(--bg);color:var(--ink);overflow-y:auto}.ep-dlg form{display:grid;gap:14px}
