@@ -1,6 +1,7 @@
 /* Episaro tab: films and series as folders, with episodes, prompts, voices and files.
-   Everything written here stays in this browser (IndexedDB), like the rest of the planner. Nothing goes into the
-   repository or the published site, which are public. Moving content between devices is done with a pack (JSON).
+   Everything written here stays in this browser (IndexedDB), like the rest of the planner. The repository and the
+   published site are public, so ready-made episodes come with the site only encrypted (episaro.sealed.json, made by
+   tools/episaro-seal.mjs) and open with a password, once per device. Packs (JSON) move the rest between devices.
    One record per thing:
    {kind:"folder", title, type, color, story, order}
    {kind:"episode", folder, no, title, status, script}
@@ -14,7 +15,7 @@ const EP_STATUS = ["İdeya", "Ssenari yazılır", "Ssenari hazırdır", "Promptl
 const KINDS = [
   ["image", "Şəkil promptları", "Şəkil promptu", "Obraz, məkan və kadr şəkilləri üçün promptlar"],
   ["video", "Klip promptları", "Klip promptu", "Çəkiliş sırası ilə, hər klip ayrıca"],
-  ["voice", "Səslər", "Səs", "Səsin adı, təsviri, sınaq cümləsi və səs faylı"],
+  ["voice", "Azərbaycanca dialoqlar və səslər", "Səs", "Səsin adı, təsviri, sınaq cümləsi və səs faylı"],
   ["file", "Fayllar", "Fayl", "Hazır şəkillər, kliplər, sənədlər"],
   ["note", "Qeydlər", "Qeyd", "Yadda qalmalı olan hər şey"],
 ];
@@ -52,11 +53,12 @@ async function start() {
   if (started) return;
   started = true;
   try { idb = createStore("my-2027-episaro", "kv"); await load(); if (tabs) tabs.onmessage = () => void load() }
-  catch { state = "none"; started = false; tell() }
+  catch { state = "none"; started = false; tell(); return }
+  void sync();
 }
 /* Records are written to the browser first and shown after that, so what is on screen is saved. */
-async function write(list) {
-  await setMany(list.map(d => ["d:" + d.id, d]), idb);
+async function write(list, more = []) {
+  await setMany([...list.map(d => ["d:" + d.id, d]), ...more], idb);
   const m = new Map(docs.map(d => [d.id, d])); list.forEach(d => m.set(d.id, d)); docs = [...m.values()];
   tabs?.postMessage("saved"); tell();
   navigator.storage?.persist?.().catch(() => {}); // asks the browser not to clear it by itself
@@ -133,20 +135,92 @@ async function readPack(text) {
   await write(out);
   return out.length;
 }
+
+/* Episodes published with the site, encrypted. "k:site" keeps this device's key (it can't be exported), "p:base" what was
+   last taken from the site, so that a new version changes only what was not edited here. */
+const SEALED = "./episaro.sealed.json", RSA = { name: "RSA-OAEP", hash: "SHA-256" };
+const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+let sealed = null, lock = "", lastSync = 0, away = 0, notify = null, syncing = null; // lock: "", "locked", "open"
+const editing = () => !!document.querySelector(".ep-dlg[open]");
+function sync(force) {
+  return syncing ||= (async () => {
+    try {
+      const r = await fetch(SEALED, { cache: "no-cache" }); if (!r.ok) return;
+      const j = await r.json(); if (j?.v !== 1) return;
+      sealed = j; lastSync = Date.now();
+      const dev = await idbGet("k:site", idb);
+      if (dev?.kid !== j.kid) { lock = "locked"; tell(); return }
+      const n = await take(dev.key, force); lock = "open"; tell();
+      if (n) notify?.(force ? "Silinənlər geri gəldi" : "Yeni bölümlər gəldi");
+    } catch (x) { console.warn("episaro sync", x?.name) } // offline: what is already here stays usable
+    finally { syncing = null }
+  })();
+}
+async function unlock(password) {
+  const j = sealed, clean = password.toLowerCase().replace(/[^a-z0-9]/g, "");
+  let key;
+  try {
+    const kek = await crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: bytes(j.salt), iterations: j.iter }, await crypto.subtle.importKey("raw", new TextEncoder().encode(clean), "PBKDF2", false, ["deriveKey"]), { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    key = await crypto.subtle.importKey("pkcs8", await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes(j.privIv) }, kek, bytes(j.priv)), RSA, false, ["decrypt"]);
+  } catch { throw Error("Parol düz deyil. Hərfləri və rəqəmləri yenidən yoxla.") }
+  await idbSet("k:site", { kid: j.kid, key }, idb);
+  const n = await take(key); lock = "open"; tell(); return n;
+}
+/* Brings the published records in. What was edited, ticked, attached or deleted here is respected; if a text was changed
+   both here and in the new version, the new one is shown and the local one is kept as a note. */
+async function take(priv, force) {
+  const j = sealed, raw = await crypto.subtle.decrypt(RSA, priv, bytes(j.key));
+  const base = await idbGet("p:base", idb) || { stamp: "", docs: {} };
+  away = 0;
+  const pack = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes(j.iv) }, await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]), bytes(j.data))));
+  await load();
+  const missing = () => { away = pack.docs.filter(d => !find(d.id)).length };
+  if (base.stamp === j.stamp && !force) { missing(); return 0 }
+  if (editing()) { lastSync = 0; return 0 } // an open editor would write its old text back; the next visit takes the update
+  const ids = new Map(docs.map(d => [d.id, d])), out = [], next = {};
+  for (const kind of ["folder", "episode", "item"]) for (const p of pack.docs) {
+    if (p.kind !== kind) continue;
+    const d = { id: p.id, kind }, old = ids.get(p.id), was = base.docs[p.id];
+    for (const k of STR[kind]) if (p[k] !== undefined) d[k] = String(p[k]);
+    for (const k of NUM[kind]) if (p[k] !== undefined) d[k] = Number(p[k]) || 0;
+    next[d.id] = d;
+    if (old && old.kind !== kind || !old && was && !force) continue;
+    const x = old ? { ...old } : kind === "item" ? { ...d, done: false } : { ...d };
+    if (kind !== "folder" && !ids.has(x.folder) || kind === "item" && x.episode && !ids.has(x.episode)) continue;
+    let changed = !old;
+    if (old) for (const k of [...STR[kind], ...NUM[kind]]) {
+      if (d[k] === undefined || old[k] === d[k] || was && was[k] === d[k]) continue;
+      const mine = was ? old[k] !== was[k] : true, long = k === "text" || k === "script" || k === "story";
+      if (mine && was && !long) continue;
+      if (mine && long && old[k]) out.push({ id: `old_${d.id}_${j.stamp}`, kind: "item", folder: kind === "folder" ? d.id : x.folder, episode: kind === "episode" ? d.id : x.episode || "", type: "note", title: `Səndəki əvvəlki mətn: ${old.title || ""}`, text: old[k], done: false, order: Date.now() });
+      x[k] = d[k]; changed = true;
+    }
+    ids.set(x.id, x); if (changed) out.push(x);
+  }
+  // Taken off the site: goes from here too, unless something was added to it here.
+  const gone = (pack.removed || []).map(id => ids.get(id)).filter(d => d && base.docs[d.id] && !d.done && !d.files?.length && [...STR[d.kind], ...NUM[d.kind]].every(k => base.docs[d.id][k] === undefined || base.docs[d.id][k] === d[k])
+    && ![...ids.values()].some(x => (x.folder === d.id || x.episode === d.id) && !pack.removed.includes(x.id)));
+  await write(out, [["p:base", { stamp: j.stamp, docs: next }]]);
+  if (gone.length) { await delMany(gone.map(d => "d:" + d.id), idb); docs = docs.filter(d => !gone.includes(d)); tell() }
+  missing();
+  return out.length + gone.length;
+}
 const says = e => e?.name === "QuotaExceededError" ? "Bu brauzerdə yer dolub. Böyük videoları sil, sonra yenə yoxla." : e?.constructor === Error ? e.message : "Alınmadı, yenə yoxla.";
 
 /* Views: each returns a list of [key, html] blocks, so only what changed is redrawn. */
 const head = (title, sub, right, back) => ["head", `<header class="ep-head">${back ? btn("go", back[0], { v: back[1], icon: "back", cls: "ep-back" }) : ""}<div class="ep-headrow"><div><h1>${esc(title)}</h1>${sub ? `<p class="ep-soft">${esc(sub)}</p>` : ""}</div><div class="ep-acts">${right}</div></div></header>`];
 const bar = ([d, n]) => n ? `<span class="ep-bar"><i style="width:${Math.round(d / n * 100)}%"></i></span><span class="ep-soft">${d}/${n} prompt yaradılıb</span>` : `<span class="ep-soft">Hələ prompt yoxdur</span>`;
 
+const lockHtml = () => `<form class="card ep-card ep-lock" data-act="unlock"><div><h2>Bağlı bölümlər var</h2><p class="ep-soft">Hazır ssenari və promptlar sayta şifrəli yazılıb. Parolu bu cihazda bir dəfə yaz, sonrakı bölümlər özü görünəcək.</p></div><div class="ep-row"><input class="field ep-pass" name="password" aria-label="Parol" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"><button class="ep-btn ep-main"><span>Aç</span></button></div><p class="ep-err" role="alert" hidden></p></form>`;
 function homeView() {
   const list = folders();
   const out = [head("Episaro", "Hər film və serial öz qovluğunda", btn("import", "İdxal", { icon: "up" }) + (list.length ? btn("export", "Nüsxə saxla", { icon: "save" }) : "") + btn("new-folder", "Yeni qovluq", { icon: "plus", cls: "ep-main" }))];
-  out.push(["grid", list.length ? `<div class="ep-grid">${list.map(f => {
+  if (lock === "locked") out.push(["lock", lockHtml()]);
+  if (list.length || lock !== "locked") out.push(["grid", list.length ? `<div class="ep-grid">${list.map(f => {
     const all = items(f.id), pic = all.flatMap(i => i.type === "image" || i.type === "file" ? i.files || [] : []).find(x => x.ct?.startsWith("image/"));
     return `<button type="button" class="ep-folder" style="--f:${color(f)}" data-act="go" data-v="episaro-${esc(f.id)}"><span class="ep-tab">${esc(f.type || "Serial")}</span><span class="ep-body"><span class="ep-pic">${pic && url(pic) ? `<img src="${url(pic)}" alt="">` : `<b>${esc((f.title || "?").trim()[0])}</b>`}</span><strong>${esc(f.title)}</strong><span class="ep-soft">${episodes(f.id).length} bölüm, ${all.length} material</span>${bar(progress(all))}</span></button>`
   }).join("")}</div>` : `<div class="ep-empty"><h2>Hələ qovluq yoxdur</h2><p>Hər film və ya serial üçün bir qovluq aç, bölümlərini, promptlarını, səslərini ora yığ.</p>${btn("new-folder", "İlk qovluğu aç", { icon: "plus", cls: "ep-main" })}</div>`]);
-  out.push(["where", `<p class="ep-soft ep-where">Buradakılar yalnız bu brauzerdə saxlanılır və saytın linkini açan başqa adam onları görmür. Başqa cihaza keçirmək üçün “Nüsxə saxla”, orada isə “İdxal” seç.</p>`]);
+  out.push(["where", `<div class="ep-where"><p class="ep-soft">Claude-un yazdığı bölümlər sayta şifrəli qoyulur və parol yazdığın hər cihazda özü görünür. Sənin əlavə etdiklərin (fayllar, qeydlər, düzəlişlər, işarələr) yalnız bu brauzerdə qalır. Onları başqa cihaza keçirmək üçün “Nüsxə saxla”, orada isə “İdxal” seç.</p>${lock === "open" && away ? btn("restore", `Sildiklərini geri gətir (${away})`) : ""}</div>`]);
   return out;
 }
 const textBlock = (id, text, empty) => {
@@ -226,7 +300,7 @@ const CSS = `
 .ep-swatches{display:flex;flex-wrap:wrap;gap:6px}.ep-swatches label{display:grid;place-items:center;width:44px;height:44px;cursor:pointer}.ep-swatches input{appearance:none;width:34px;height:34px;border-radius:50%;background:var(--f);cursor:pointer}.ep-swatches input:checked{box-shadow:0 0 0 3px var(--bg),0 0 0 6px var(--ink)}
 .ep-drop{border:2px dashed var(--line);border-radius:18px;padding:14px;display:grid;gap:8px}.ep-drop.ep-over{border-color:var(--accent);background:var(--tint)}.ep-pick{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .ep-view{background:none;padding:0;width:auto;max-width:calc(100% - 24px)}.ep-view img{max-height:86dvh;border-radius:18px;margin:auto}
-.ep-where{margin-top:30px;max-width:75ch}.ep-stack[open]{display:grid;gap:14px}
+.ep-where{margin-top:30px;max-width:75ch;display:grid;gap:12px;justify-items:start}.ep-lock{display:grid;gap:14px;margin-bottom:26px}.ep-pass{flex:1 1 240px;letter-spacing:.04em}.ep-stack[open]{display:grid;gap:14px}
 .ep-toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:60;background:#2d2342;color:#fff;font-weight:700;padding:11px 20px;border-radius:18px;max-width:calc(100% - 32px)}
 @media(max-width:600px){.ep-prog{display:none}.ep-card{padding:16px 14px}.ep-file{width:calc(50% - 6px)}.ep-wide{width:100%}}`;
 
@@ -245,7 +319,7 @@ export function mount(root, sub) {
     const msg = (t, p, more = "") => [head("Episaro", "", ""), ["msg", `<div class="ep-empty"><h2>${t}</h2><p>${p}</p>${more}</div>`]];
     if (docs) {
       const f = fid && find(fid), e = eid && eid !== "umumi" && find(eid);
-      const gone = msg("Tapılmadı", "Bu qovluq və ya bölüm silinib.", btn("go", "Episaro-ya qayıt", { v: "episaro" }));
+      const gone = lock === "locked" ? [head("Episaro", "", "", ["Episaro", "episaro"]), ["lock", lockHtml()]] : msg("Tapılmadı", "Bu qovluq və ya bölüm silinib.", btn("go", "Episaro-ya qayıt", { v: "episaro" }));
       list = !fid ? homeView() : !f ? gone : !eid ? folderView(f) : eid !== "umumi" && !e ? gone : episodeView(f, e || null);
     } else list = state === "none" ? msg("Brauzerin yaddaşı bağlıdır", "Gizli pəncərədə açmısansa, saytı adi pəncərədə aç.")
       : [head("Episaro", "Qovluqlar açılır…", "")];
@@ -391,7 +465,7 @@ export function mount(root, sub) {
     copy: b => copy(find(b.dataset.id).text), "copy-story": b => copy(find(b.dataset.id).story), "copy-script": b => copy(find(b.dataset.id).script),
     up: b => move(find(b.dataset.id), -1), down: b => move(find(b.dataset.id), 1),
     save: async b => { const f = at(b); download(f.name, await fileBlob(f)) },
-    import: () => importer(),
+    import: () => importer(), restore: () => sync(true),
     export: async b => { b.disabled = true; try { download(`episaro-${new Date().toLocaleDateString("sv")}.json`, await buildPack()); toast("Nüsxə saxlanıldı") } finally { b.disabled = false } },
     view: b => { const f = at(b), d = dialog(`<img src="${url(f)}" alt="${esc(f.name)}">`, "ep-view"); d.addEventListener("click", () => d.close()) },
   };
@@ -404,7 +478,19 @@ export function mount(root, sub) {
     if (b.dataset.act === "left") { onlyLeft = b.checked; store.set("episaro-left", onlyLeft ? "1" : null); draw() }
     if (b.dataset.act === "done") try { await patch(b.dataset.id, { done: b.checked }) } catch (x) { b.checked = !b.checked; toast(says(x)) }
   };
+  const submit = async e => {
+    const f = e.target; if (f.dataset.act !== "unlock") return;
+    e.preventDefault();
+    const b = f.querySelector("button"), err = f.querySelector(".ep-err"), t = b.querySelector("span");
+    if (b.disabled) return;
+    b.disabled = true; t.textContent = "Açılır…"; err.hidden = true;
+    try { await unlock(f.elements.password.value); toast("Açıldı") }
+    catch (x) { err.textContent = says(x); err.hidden = false }
+    b.disabled = false; t.textContent = "Aç";
+  };
+  const seen = () => { if (document.visibilityState === "visible" && idb && docs && Date.now() - lastSync > 60000 && !editing()) void sync() };
+  root.addEventListener("submit", submit); document.addEventListener("visibilitychange", seen); notify = toast; seen();
   root.addEventListener("click", click); root.addEventListener("change", change);
   listeners.add(draw); draw(); start();
-  return () => { dead = true; listeners.delete(draw); root.removeEventListener("click", click); root.removeEventListener("change", change); root.replaceChildren() };
+  return () => { dead = true; notify = null; root.removeEventListener("submit", submit); document.removeEventListener("visibilitychange", seen); listeners.delete(draw); root.removeEventListener("click", click); root.removeEventListener("change", change); root.replaceChildren() };
 }
