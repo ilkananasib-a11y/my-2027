@@ -82,10 +82,19 @@ async function dropFiles(list) {
   await delMany(list.map(f => "f:" + f.key), idb);
   list.forEach(f => { const u = urls.get(f.key); if (u) URL.revokeObjectURL(u); urls.delete(f.key) });
 }
-async function fileBlob(f) { const b = await idbGet("f:" + f.key, idb); if (!b) throw Error("Bu fayl bu brauzerdə yoxdur."); return b }
+/* A file published with the site is fetched, decrypted and kept the first time it is needed. */
+async function fileBlob(f) {
+  let b = await idbGet("f:" + f.key, idb);
+  if (!b && f.k) {
+    const r = await fetch(`./episaro-files/${f.key}.bin`).catch(() => null); if (!r?.ok) throw Error("Fayl açılmadı. İnterneti yoxla və səhifəni yenilə.");
+    b = new Blob([await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes(f.iv) }, await crypto.subtle.importKey("raw", bytes(f.k), "AES-GCM", false, ["decrypt"]), await r.arrayBuffer())], { type: f.ct });
+    await idbSet("f:" + f.key, b, idb).catch(() => {}); // no room: still shown, fetched again next time
+  }
+  if (!b) throw Error("Bu fayl bu brauzerdə yoxdur."); return b;
+}
 /* The address of a stored file, or "" while it is being read; the view is drawn again once it is there. */
 function url(f) {
-  if (!urls.has(f.key)) { urls.set(f.key, ""); fileBlob(f).then(b => { urls.set(f.key, URL.createObjectURL(b)); tell() }, () => {}) }
+  if (!urls.has(f.key)) { urls.set(f.key, ""); fileBlob(f).then(b => { urls.set(f.key, URL.createObjectURL(b)); tell() }, () => urls.delete(f.key)) }
   return urls.get(f.key);
 }
 function download(name, b) { const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000) }
@@ -177,12 +186,13 @@ async function take(priv, force) {
   const missing = () => { away = pack.docs.filter(d => !find(d.id)).length };
   if (base.stamp === j.stamp && !force) { missing(); return 0 }
   if (editing()) { lastSync = 0; return 0 } // an open editor would write its old text back; the next visit takes the update
-  const ids = new Map(docs.map(d => [d.id, d])), out = [], next = {};
+  const ids = new Map(docs.map(d => [d.id, d])), out = [], next = {}, dropped = [];
   for (const kind of ["folder", "episode", "item"]) for (const p of pack.docs) {
     if (p.kind !== kind) continue;
     const d = { id: p.id, kind }, old = ids.get(p.id), was = base.docs[p.id];
     for (const k of STR[kind]) if (p[k] !== undefined) d[k] = String(p[k]);
     for (const k of NUM[kind]) if (p[k] !== undefined) d[k] = Number(p[k]) || 0;
+    if (Array.isArray(p.files)) d.files = p.files;
     next[d.id] = d;
     if (old && old.kind !== kind || !old && was && !force) continue;
     const x = old ? { ...old } : kind === "item" ? { ...d, done: false } : { ...d };
@@ -195,12 +205,18 @@ async function take(priv, force) {
       if (mine && long && old[k]) out.push({ id: `old_${d.id}_${j.stamp}`, kind: "item", folder: kind === "folder" ? d.id : x.folder, episode: kind === "episode" ? d.id : x.episode || "", type: "note", title: `Səndəki əvvəlki mətn: ${old.title || ""}`, text: old[k], done: false, order: Date.now() });
       x[k] = d[k]; changed = true;
     }
+    if (old && kind === "item") { // files: add what is new, take away what was replaced, leave the ones added here
+      const had = new Set((was?.files || []).map(f => f.key)), now = d.files || [], have = new Set((old.files || []).map(f => f.key));
+      const add = now.filter(f => !have.has(f.key) && !had.has(f.key)), drop = (old.files || []).filter(f => had.has(f.key) && !now.some(n => n.key === f.key));
+      if (add.length || drop.length) { x.files = [...(old.files || []).filter(f => !drop.includes(f)), ...add]; dropped.push(...drop); changed = true }
+    }
     ids.set(x.id, x); if (changed) out.push(x);
   }
   // Taken off the site: goes from here too, unless something was added to it here.
-  const gone = (pack.removed || []).map(id => ids.get(id)).filter(d => d && base.docs[d.id] && !d.done && !d.files?.length && [...STR[d.kind], ...NUM[d.kind]].every(k => base.docs[d.id][k] === undefined || base.docs[d.id][k] === d[k])
+  const gone = (pack.removed || []).map(id => ids.get(id)).filter(d => d && base.docs[d.id] && !d.done && (d.files || []).every(f => base.docs[d.id].files?.some(b => b.key === f.key)) && [...STR[d.kind], ...NUM[d.kind]].every(k => base.docs[d.id][k] === undefined || base.docs[d.id][k] === d[k])
     && ![...ids.values()].some(x => (x.folder === d.id || x.episode === d.id) && !pack.removed.includes(x.id)));
   await write(out, [["p:base", { stamp: j.stamp, docs: next }]]);
+  await dropFiles([...dropped, ...gone.flatMap(d => d.files || [])]);
   if (gone.length) { await delMany(gone.map(d => "d:" + d.id), idb); docs = docs.filter(d => !gone.includes(d)); tell() }
   missing();
   return out.length + gone.length;
