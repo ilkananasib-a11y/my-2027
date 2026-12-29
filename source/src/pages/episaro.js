@@ -1,0 +1,410 @@
+/* Episaro tab: films and series as folders, with episodes, prompts, voices and files.
+   Everything written here stays in this browser (IndexedDB), like the rest of the planner. Nothing goes into the
+   repository or the published site, which are public. Moving content between devices is done with a pack (JSON).
+   One record per thing:
+   {kind:"folder", title, type, color, story, order}
+   {kind:"episode", folder, no, title, status, script}
+   {kind:"item", folder, episode, type, title, text, done, order, files:[{key, name, ct, size}]}
+   episode "" on an item means material for the whole series. File contents are kept as Blobs under "f:" + key. */
+import { createStore, delMany, entries, get as idbGet, set as idbSet, setMany } from 'idb-keyval';
+
+const COLORS = ["#a992ea", "#f29ab8", "#8fb8f0", "#a9d98b", "#f5cf74", "#f3ab7a"];
+const TYPES = ["Serial", "Film", "Qısa video"];
+const EP_STATUS = ["İdeya", "Ssenari yazılır", "Ssenari hazırdır", "Promptlar hazırdır", "Yaradılır", "Montaj", "Hazırdır"];
+const KINDS = [
+  ["image", "Şəkil promptları", "Şəkil promptu", "Obraz, məkan və kadr şəkilləri üçün promptlar"],
+  ["video", "Klip promptları", "Klip promptu", "Çəkiliş sırası ilə, hər klip ayrıca"],
+  ["voice", "Səslər", "Səs", "Səsin adı, təsviri, sınaq cümləsi və səs faylı"],
+  ["file", "Fayllar", "Fayl", "Hazır şəkillər, kliplər, sənədlər"],
+  ["note", "Qeydlər", "Qeyd", "Yadda qalmalı olan hər şey"],
+];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const size = b => b > 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1024)) + " KB";
+const ext = n => (String(n).match(/\.([a-z0-9]+)$/i)?.[1] || "").toLowerCase();
+const color = f => COLORS[Math.abs(Number(f.color) || 0) % COLORS.length];
+const byOrder = (a, b) => (Number(a.order) || 0) - (Number(b.order) || 0);
+const store = { get(k) { try { return localStorage.getItem(k) } catch { return null } }, set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v) } catch {} } };
+const go = h => { location.hash = h };
+
+const ICON = {
+  copy: '<rect x="9" y="9" width="12" height="12" rx="3"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>', up: '<path d="m6 14 6-6 6 6"/>', down: '<path d="m6 10 6 6 6-6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>', back: '<path d="m14 6-6 6 6 6"/>', save: '<path d="M12 4v11m-5-4 5 5 5-5M5 20h14"/>',
+  play: '<path d="M7 4v16l13-8z"/>', close: '<path d="m6 6 12 12M18 6 6 18"/>', go: '<path d="m10 6 6 6-6 6"/>',
+  doc: '<path d="M6 3h8l5 5v13H6zM14 3v5h5"/>',
+};
+const icon = n => `<svg viewBox="0 0 24 24" class="ep-i" aria-hidden="true">${ICON[n]}</svg>`;
+const btn = (act, text, o = {}) => `<button type="button" class="ep-btn ${o.cls || ""}" data-act="${act}" ${o.d ? `data-id="${esc(o.d)}"` : ""} ${o.v ? `data-v="${esc(o.v)}"` : ""} ${o.label ? `aria-label="${esc(o.label)}" title="${esc(o.label)}"` : ""} ${o.off ? "disabled" : ""}>${o.icon ? icon(o.icon) : ""}${text ? `<span>${esc(text)}</span>` : ""}</button>`;
+
+/* Kept while the page is open, so moving between folders shows data at once. */
+let docs = null, state = "loading", idb = null, started = false;
+const listeners = new Set(), open = new Set(), urls = new Map();
+const tell = () => listeners.forEach(f => f());
+const tabs = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("my-2027-episaro");
+
+async function load() {
+  const all = await entries(idb);
+  docs = all.filter(([k]) => String(k).startsWith("d:")).map(([, v]) => v);
+  state = "ok"; tell();
+}
+async function start() {
+  if (started) return;
+  started = true;
+  try { idb = createStore("my-2027-episaro", "kv"); await load(); if (tabs) tabs.onmessage = () => void load() }
+  catch { state = "none"; started = false; tell() }
+}
+/* Records are written to the browser first and shown after that, so what is on screen is saved. */
+async function write(list) {
+  await setMany(list.map(d => ["d:" + d.id, d]), idb);
+  const m = new Map(docs.map(d => [d.id, d])); list.forEach(d => m.set(d.id, d)); docs = [...m.values()];
+  tabs?.postMessage("saved"); tell();
+  navigator.storage?.persist?.().catch(() => {}); // asks the browser not to clear it by itself
+}
+const patch = (id, part) => write([{ ...find(id), ...part }]);
+const find = id => docs?.find(d => d.id === id);
+const folders = () => (docs || []).filter(d => d.kind === "folder").sort(byOrder);
+const episodes = f => (docs || []).filter(d => d.kind === "episode" && d.folder === f).sort((a, b) => (+a.no || 0) - (+b.no || 0));
+const items = (f, e) => (docs || []).filter(d => d.kind === "item" && d.folder === f && (e === undefined || (d.episode || "") === e)).sort(byOrder);
+const isPrompt = i => i.type === "image" || i.type === "video";
+const progress = list => { const p = list.filter(isPrompt); return [p.filter(i => i.done).length, p.length] };
+
+/* Files */
+async function putFile(file) {
+  const key = newId();
+  await idbSet("f:" + key, file.slice(0, file.size, file.type), idb);
+  return { key, name: file.name, ct: file.type || "application/octet-stream", size: file.size };
+}
+async function dropFiles(list) {
+  if (!list.length) return;
+  await delMany(list.map(f => "f:" + f.key), idb);
+  list.forEach(f => { const u = urls.get(f.key); if (u) URL.revokeObjectURL(u); urls.delete(f.key) });
+}
+async function fileBlob(f) { const b = await idbGet("f:" + f.key, idb); if (!b) throw Error("Bu fayl bu brauzerdə yoxdur."); return b }
+/* The address of a stored file, or "" while it is being read; the view is drawn again once it is there. */
+function url(f) {
+  if (!urls.has(f.key)) { urls.set(f.key, ""); fileBlob(f).then(b => { urls.set(f.key, URL.createObjectURL(b)); tell() }, () => {}) }
+  return urls.get(f.key);
+}
+function download(name, b) { const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000) }
+
+/* Packs: {app:"episaro", version:1, docs:[...], files:{key: dataURL}} */
+const dataUrl = b => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(r.error); r.readAsDataURL(b) });
+async function buildPack() {
+  const parts = [`{"app":"episaro","version":1,"docs":${JSON.stringify(docs)},"files":{`];
+  let first = true;
+  for (const f of docs.flatMap(d => d.files || [])) {
+    const b = await fileBlob(f).catch(() => null); if (!b) continue;
+    parts.push((first ? "" : ",") + JSON.stringify(f.key) + ":", JSON.stringify(await dataUrl(b))); first = false;
+  }
+  parts.push("}}");
+  return new Blob(parts, { type: "application/json" });
+}
+const STR = { folder: ["title", "type", "story"], episode: ["folder", "title", "status", "script"], item: ["folder", "episode", "type", "title", "text"] };
+const NUM = { folder: ["color", "order"], episode: ["no"], item: ["order"] };
+/* Checks the whole pack before anything is saved. A record already here keeps its files and its "done" tick unless the pack brings its own. */
+async function readPack(text) {
+  let j; try { j = JSON.parse(String(text).trim().replace(/^```(?:json)?\s*|\s*```$/g, "")) } catch { throw Error("Mətn tam deyil və ya paket deyil. Hamısını kopyaladığına bax.") }
+  if (j?.app !== "episaro" || !Array.isArray(j.docs)) throw Error("Bu, Episaro paketi deyil.");
+  const files = j.files && typeof j.files === "object" ? j.files : {}, out = [], used = new Set();
+  for (const d of j.docs) {
+    if (!d || !STR[d.kind] || !/^\w{1,60}$/.test(d.id) || d.id === "umumi") throw Error("Paketdə zədəli qeyd var, heç nə əlavə edilmədi.");
+    const old = find(d.id), x = { ...(old || {}), id: d.id, kind: d.kind };
+    if (old && old.kind !== d.kind) throw Error("Paketdə zədəli qeyd var, heç nə əlavə edilmədi.");
+    for (const k of STR[d.kind]) if (d[k] !== undefined) x[k] = String(d[k]);
+    for (const k of NUM[d.kind]) if (d[k] !== undefined) x[k] = Number(d[k]) || 0;
+    if (d.kind === "item") {
+      x.done = typeof d.done === "boolean" ? d.done : !!old?.done;
+      if (Array.isArray(d.files)) {
+        const have = new Set((old?.files || []).map(f => f.key));
+        const add = d.files.filter(f => f && /^\w{1,60}$/.test(f.key) && !have.has(f.key) && typeof files[f.key] === "string").map(f => ({ key: f.key, name: String(f.name || "fayl"), ct: String(f.ct || ""), size: Number(f.size) || 0 }));
+        add.forEach(f => used.add(f.key)); x.files = [...(old?.files || []), ...add];
+      }
+    }
+    out.push(x);
+  }
+  const ids = new Map([...docs, ...out].map(d => [d.id, d]));
+  if (out.some(d => d.kind !== "folder" && ids.get(d.folder)?.kind !== "folder" || d.kind === "item" && d.episode && ids.get(d.episode)?.kind !== "episode")) throw Error("Paketdə qovluğu olmayan material var, heç nə əlavə edilmədi.");
+  for (const key of used) {
+    const m = /^data:([^;,]*)[^,]*;base64,(.*)$/s.exec(files[key]); if (!m) throw Error("Paketdəki fayl zədəlidir.");
+    const bin = atob(m[2]), b = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+    await idbSet("f:" + key, new Blob([b], { type: m[1] }), idb);
+  }
+  await write(out);
+  return out.length;
+}
+const says = e => e?.name === "QuotaExceededError" ? "Bu brauzerdə yer dolub. Böyük videoları sil, sonra yenə yoxla." : e?.constructor === Error ? e.message : "Alınmadı, yenə yoxla.";
+
+/* Views: each returns a list of [key, html] blocks, so only what changed is redrawn. */
+const head = (title, sub, right, back) => ["head", `<header class="ep-head">${back ? btn("go", back[0], { v: back[1], icon: "back", cls: "ep-back" }) : ""}<div class="ep-headrow"><div><h1>${esc(title)}</h1>${sub ? `<p class="ep-soft">${esc(sub)}</p>` : ""}</div><div class="ep-acts">${right}</div></div></header>`];
+const bar = ([d, n]) => n ? `<span class="ep-bar"><i style="width:${Math.round(d / n * 100)}%"></i></span><span class="ep-soft">${d}/${n} prompt yaradılıb</span>` : `<span class="ep-soft">Hələ prompt yoxdur</span>`;
+
+function homeView() {
+  const list = folders();
+  const out = [head("Episaro", "Hər film və serial öz qovluğunda", btn("import", "İdxal", { icon: "up" }) + (list.length ? btn("export", "Nüsxə saxla", { icon: "save" }) : "") + btn("new-folder", "Yeni qovluq", { icon: "plus", cls: "ep-main" }))];
+  out.push(["grid", list.length ? `<div class="ep-grid">${list.map(f => {
+    const all = items(f.id), pic = all.flatMap(i => i.type === "image" || i.type === "file" ? i.files || [] : []).find(x => x.ct?.startsWith("image/"));
+    return `<button type="button" class="ep-folder" style="--f:${color(f)}" data-act="go" data-v="episaro-${esc(f.id)}"><span class="ep-tab">${esc(f.type || "Serial")}</span><span class="ep-body"><span class="ep-pic">${pic && url(pic) ? `<img src="${url(pic)}" alt="">` : `<b>${esc((f.title || "?").trim()[0])}</b>`}</span><strong>${esc(f.title)}</strong><span class="ep-soft">${episodes(f.id).length} bölüm, ${all.length} material</span>${bar(progress(all))}</span></button>`
+  }).join("")}</div>` : `<div class="ep-empty"><h2>Hələ qovluq yoxdur</h2><p>Hər film və ya serial üçün bir qovluq aç, bölümlərini, promptlarını, səslərini ora yığ.</p>${btn("new-folder", "İlk qovluğu aç", { icon: "plus", cls: "ep-main" })}</div>`]);
+  out.push(["where", `<p class="ep-soft ep-where">Buradakılar yalnız bu brauzerdə saxlanılır və saytın linkini açan başqa adam onları görmür. Başqa cihaza keçirmək üçün “Nüsxə saxla”, orada isə “İdxal” seç.</p>`]);
+  return out;
+}
+const textBlock = (id, text, empty) => {
+  if (!text) return `<p class="ep-soft">${empty}</p>`;
+  const long = text.length > 420 || text.split("\n").length > 8, all = open.has(id);
+  return `<div class="ep-text ${long && !all ? "ep-clamp" : ""}">${esc(text)}</div>${long ? btn("toggle", all ? "Yığ" : "Hamısını göstər", { d: id, cls: "ep-link" }) : ""}`;
+};
+function folderView(f) {
+  const eps = episodes(f.id), gen = items(f.id, "");
+  const out = [head(f.title, [f.type, `${eps.length} bölüm`].filter(Boolean).join(", "), btn("edit-folder", "Düzəlt", { d: f.id, icon: "edit" }) + btn("new-episode", "Yeni bölüm", { d: f.id, icon: "plus", cls: "ep-main" }), ["Episaro", "episaro"])];
+  out.push(["story", `<section class="card ep-card"><div class="ep-row"><h2>Hekayə</h2>${f.story ? btn("copy-story", "Kopyala", { d: f.id, icon: "copy" }) : ""}</div>${textBlock("s" + f.id, f.story, "Hekayənin qısa məzmunu hələ yazılmayıb. “Düzəlt” düyməsi ilə əlavə et.")}</section>`]);
+  const row = (to, no, title, sub, p) => `<button type="button" class="ep-ep" data-act="go" data-v="${esc(to)}"><span class="ep-no" style="--f:${color(f)}">${esc(no)}</span><span class="ep-grow"><strong>${esc(title)}</strong><span class="ep-soft">${esc(sub)}</span></span><span class="ep-prog">${bar(p)}</span>${icon("go")}</button>`;
+  out.push(["gen", `<h2 class="ep-h2">Bütün serial üçün</h2><div class="card ep-list">${row(`episaro-${f.id}-umumi`, "★", "Ümumi materiallar", `Obrazlar, məkanlar, səslər (${gen.length})`, progress(gen))}</div>`]);
+  out.push(["eps", `<h2 class="ep-h2">Bölümlər</h2>${eps.length ? `<div class="card ep-list">${eps.map(e => row(`episaro-${f.id}-${e.id}`, e.no, e.title || `${e.no}-ci bölüm`, e.status || EP_STATUS[0], progress(items(f.id, e.id)))).join("")}</div>` : `<div class="ep-empty"><p>Bölüm yoxdur. Birincini əlavə et, ssenarisini və promptlarını içinə yığ.</p>${btn("new-episode", "Yeni bölüm", { d: f.id, icon: "plus", cls: "ep-main" })}</div>`}`]);
+  return out;
+}
+function fileHtml(i, f, n) {
+  const at = `${i.id}:${n}`, u = url(f), save = btn("save", "", { d: at, icon: "save", label: `${f.name} faylını yüklə` });
+  const cap = `<span class="ep-fname">${esc(f.name)} <span class="ep-soft">${size(f.size || 0)}</span></span>`;
+  if (f.ct?.startsWith("audio/")) return `<div class="ep-file ep-wide">${u ? `<audio controls src="${u}"></audio>` : ""}${cap}${save}</div>`;
+  if (f.ct?.startsWith("image/")) return `<div class="ep-file"><button type="button" class="ep-thumb" data-act="view" data-id="${esc(at)}" aria-label="${esc(f.name)} şəklini böyüt">${u ? `<img src="${u}" alt="${esc(f.name)}">` : ""}</button>${cap}${save}</div>`;
+  if (f.ct?.startsWith("video/")) return `<div class="ep-file"><video controls preload="metadata" playsinline ${u ? `src="${u}"` : ""}></video>${cap}${save}</div>`;
+  return `<div class="ep-file ep-wide">${icon("doc")}${cap}${save}</div>`;
+}
+function itemHtml(i, pos, n) {
+  return `<article class="card ep-card ep-item ${i.done ? "ep-done" : ""}"><div class="ep-row"><h3>${isPrompt(i) ? `<span class="ep-num">${pos + 1}</span>` : ""}${esc(i.title || "Adsız")}</h3><div class="ep-acts">${isPrompt(i) ? `<label class="ep-check"><input type="checkbox" data-act="done" data-id="${esc(i.id)}" ${i.done ? "checked" : ""}> Yaradıldı</label>` : ""}${btn("up", "", { d: i.id, icon: "up", label: "Yuxarı", off: !pos })}${btn("down", "", { d: i.id, icon: "down", label: "Aşağı", off: pos === n - 1 })}${btn("edit-item", "", { d: i.id, icon: "edit", label: "Düzəlt" })}${i.text ? btn("copy", "Kopyala", { d: i.id, icon: "copy", cls: "ep-main" }) : ""}</div></div>${i.text ? textBlock(i.id, i.text, "") : ""}${i.files?.length ? `<div class="ep-files">${i.files.map((x, k) => fileHtml(i, x, k)).join("")}</div>` : ""}</article>`;
+}
+let onlyLeft = store.get("episaro-left") === "1";
+function episodeView(f, e) {
+  const eid = e ? e.id : "", all = items(f.id, eid), p = progress(all), where = f.id + ":" + eid;
+  const out = [head(e ? `${e.no}. ${e.title || `${e.no}-ci bölüm`}` : "Ümumi materiallar", e ? e.status || EP_STATUS[0] : "Bütün bölümlərdə istifadə olunan obrazlar, məkanlar və səslər", e ? btn("edit-episode", "Düzəlt", { d: e.id, icon: "edit" }) : "", [f.title, "episaro-" + f.id])];
+  if (e) out.push(["script", `<section class="card ep-card"><div class="ep-row"><h2>Ssenari</h2><div class="ep-acts">${e.script ? btn("copy-script", "Kopyala", { d: e.id, icon: "copy" }) : ""}${btn("edit-episode", e.script ? "Düzəlt" : "Ssenarini yaz", { d: e.id, v: "script", icon: "edit" })}</div></div>${textBlock("s" + e.id, e.script, "Səhnələr və dialoqlar bura yazılacaq.")}</section>`]);
+  if (p[1]) out.push(["prog", `<div class="ep-progress">${bar(p)}<label class="ep-check"><input type="checkbox" data-act="left" ${onlyLeft ? "checked" : ""}> Yalnız qalanlar</label></div>`]);
+  for (const [type, plural, one, hint] of KINDS) {
+    const list = all.filter(i => (KINDS.some(k => k[0] === i.type) ? i.type : "note") === type);
+    const shown = list.filter(i => !(onlyLeft && p[1] && isPrompt(i) && i.done));
+    out.push(["h-" + type, `<div class="ep-sec"><div><h2>${plural}${list.length ? ` <span class="ep-soft">${list.length}</span>` : ""}</h2>${list.length ? "" : `<p class="ep-soft">${hint}</p>`}</div>${btn("new-item", one + " əlavə et", { d: where, v: type, icon: "plus" })}</div>`]);
+    shown.forEach(i => out.push(["i-" + i.id, itemHtml(i, list.indexOf(i), list.length)]));
+    if (list.length && !shown.length) out.push(["d-" + type, `<p class="ep-soft ep-pad">Buradakıların hamısı yaradılıb.</p>`]);
+  }
+  return out;
+}
+
+const CSS = `
+.ep{padding-bottom:40px}.ep h1{font-size:clamp(30px,5vw,42px)}.ep h2{font-size:22px}.ep h3{font-size:18px;overflow-wrap:anywhere}
+.ep-soft{color:var(--soft);font-size:14px;font-weight:400;font-family:var(--font-sans)}.ep-i{width:19px;height:19px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ep-head{margin:0 -16px 24px;padding:30px 16px 26px;background:linear-gradient(105deg,var(--head),color-mix(in oklab,var(--head) 55%,var(--bg)))}.ep-head .ep-soft{color:var(--ink);font-size:16px}@media(min-width:40rem){.ep-head{margin-inline:-32px;padding-inline:32px}}.ep-headrow,.ep-row,.ep-sec{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between}.ep-headrow>div:first-child,.ep-row>:first-child{overflow-wrap:anywhere}
+.ep-acts{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.ep-btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:44px;min-width:44px;padding:0 15px;border-radius:99px;border:1.5px solid var(--line);background:var(--card);font-weight:700;color:var(--ink)}
+.ep-btn:not(:has(span)){padding:0;border-color:transparent;background:none;color:var(--soft)}.ep-btn:hover:not(:disabled){background:var(--tint)}
+.ep-main{background:var(--accent);color:var(--onaccent);border-color:transparent}.ep-main:hover:not(:disabled){background:var(--accent);filter:brightness(1.07)}
+.ep-link,.ep-back{border:0;background:none;padding:0;color:var(--accent-text)}.ep-link:hover:not(:disabled),.ep-back:hover:not(:disabled){background:none;text-decoration:underline}
+.ep-danger{color:var(--bad)}
+.ep-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,230px),1fr));gap:26px 20px}
+.ep-folder{display:flex;flex-direction:column;align-items:flex-start;text-align:left;transition:transform .15s}.ep-folder:hover{transform:translateY(-3px)}
+.ep-tab{background:var(--f);color:#2d2342;font-weight:800;font-size:13px;padding:6px 18px 5px;border-radius:14px 14px 0 0}
+.ep-body{flex:1;width:100%;display:flex;flex-direction:column;gap:5px;padding:10px 10px 16px;border-radius:0 22px 22px 22px;background:var(--card);border:2px solid var(--f);box-shadow:var(--shadow-soft)}
+.ep-body strong{font:600 20px/1.2 var(--font-display);margin-top:6px;overflow-wrap:anywhere}.ep-body>:not(.ep-pic){margin-inline:6px}
+.ep-pic{display:grid;place-items:center;aspect-ratio:4/3;border-radius:14px;overflow:hidden;background:color-mix(in oklab,var(--f) 38%,var(--card))}.ep-pic img{width:100%;height:100%;object-fit:cover}.ep-pic b{font:600 64px/1 var(--font-display);color:var(--ink);opacity:.75}
+.ep-bar{display:block;height:7px;border-radius:9px;background:var(--line);overflow:hidden}.ep-bar i{display:block;height:100%;background:var(--good);border-radius:9px}
+.ep-card{padding:18px 20px;margin-bottom:12px}.ep-h2{margin:28px 0 12px}.ep-sec{margin:32px 0 12px}
+.ep-text{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:12px;max-width:80ch}.ep-clamp{max-height:9.2em;overflow:hidden;mask-image:linear-gradient(#000 60%,transparent)}
+.ep-list{overflow:hidden}.ep-ep{display:flex;width:100%;align-items:center;gap:14px;padding:12px 16px;text-align:left;min-height:68px}.ep-ep+.ep-ep{border-top:1px solid var(--line)}.ep-ep:hover{background:var(--tint)}
+.ep-no{display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:13px;background:var(--f);color:#2d2342;font:600 18px var(--font-display)}
+.ep-grow{flex:1;display:grid}.ep-grow strong{overflow-wrap:anywhere}.ep-prog{width:170px;display:grid;gap:4px}
+.ep-num{display:inline-grid;place-items:center;min-width:28px;height:28px;margin-right:9px;padding-inline:6px;border-radius:9px;background:var(--tint);color:var(--accent-text);font:700 15px var(--font-sans)}
+.ep-check{display:inline-flex;align-items:center;gap:8px;min-height:44px;font-weight:700;cursor:pointer;padding-inline:6px}.ep-check input{width:21px;height:21px;accent-color:var(--good)}
+.ep-done{background:color-mix(in oklab,var(--good) 8%,var(--card))}
+.ep-progress{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin-top:20px}.ep-progress .ep-bar{flex:1 1 160px}
+.ep-files{display:flex;flex-wrap:wrap;gap:12px;margin-top:14px}.ep-file{width:170px;display:grid;grid-template-columns:1fr auto;gap:4px;align-items:center}.ep-file>.ep-thumb,.ep-file>video{grid-column:1/-1}
+.ep-thumb img,.ep-file video{width:100%;height:220px;object-fit:cover;border-radius:14px;background:var(--line)}.ep-file video{object-fit:contain;background:#000}
+.ep-wide{width:auto;display:flex;flex-wrap:wrap;gap:10px}.ep-wide audio{height:44px;max-width:100%}.ep-fname{font-size:14px;overflow-wrap:anywhere}
+.ep-empty{padding:36px 22px;text-align:center;border:2px dashed var(--line);border-radius:24px;display:grid;gap:12px;justify-items:center}.ep-pad{padding:4px 2px}
+.ep-dlg{margin:auto;width:min(720px,calc(100% - 24px));max-height:calc(100dvh - 24px);padding:24px;border-radius:28px;background:var(--bg);color:var(--ink);overflow-y:auto}.ep-dlg form{display:grid;gap:14px}
+.ep-dlg label.ep-f{display:grid;gap:5px;font-weight:700}.ep-two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:14px}.ep-two{align-items:start}
+.ep-dlg textarea{min-height:min(46dvh,340px);font-weight:400}.ep-err{color:var(--bad);font-weight:700}.ep-foot{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}.ep-foot .ep-danger{margin-right:auto}
+.ep-swatches{display:flex;flex-wrap:wrap;gap:6px}.ep-swatches label{display:grid;place-items:center;width:44px;height:44px;cursor:pointer}.ep-swatches input{appearance:none;width:34px;height:34px;border-radius:50%;background:var(--f);cursor:pointer}.ep-swatches input:checked{box-shadow:0 0 0 3px var(--bg),0 0 0 6px var(--ink)}
+.ep-drop{border:2px dashed var(--line);border-radius:18px;padding:14px;display:grid;gap:8px}.ep-drop.ep-over{border-color:var(--accent);background:var(--tint)}.ep-pick{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ep-view{background:none;padding:0;width:auto;max-width:calc(100% - 24px)}.ep-view img{max-height:86dvh;border-radius:18px;margin:auto}
+.ep-where{margin-top:30px;max-width:75ch}.ep-stack[open]{display:grid;gap:14px}
+.ep-toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:60;background:#2d2342;color:#fff;font-weight:700;padding:11px 20px;border-radius:18px;max-width:calc(100% - 32px)}
+@media(max-width:600px){.ep-prog{display:none}.ep-card{padding:16px 14px}.ep-file{width:calc(50% - 6px)}.ep-wide{width:100%}}`;
+
+export function mount(root, sub) {
+  if (!document.getElementById("ep-css")) { const s = document.createElement("style"); s.id = "ep-css"; s.textContent = CSS; document.head.append(s) }
+  const [fid, eid] = sub.split("-");
+  root.classList.add("ep");
+  const body = document.createElement("div");
+  root.replaceChildren(body);
+  const drawn = new Map();
+  let dead = false, toastTimer;
+
+  function draw() {
+    if (dead) return;
+    let list;
+    const msg = (t, p, more = "") => [head("Episaro", "", ""), ["msg", `<div class="ep-empty"><h2>${t}</h2><p>${p}</p>${more}</div>`]];
+    if (docs) {
+      const f = fid && find(fid), e = eid && eid !== "umumi" && find(eid);
+      const gone = msg("Tapılmadı", "Bu qovluq və ya bölüm silinib.", btn("go", "Episaro-ya qayıt", { v: "episaro" }));
+      list = !fid ? homeView() : !f ? gone : !eid ? folderView(f) : eid !== "umumi" && !e ? gone : episodeView(f, e || null);
+    } else list = state === "none" ? msg("Brauzerin yaddaşı bağlıdır", "Gizli pəncərədə açmısansa, saytı adi pəncərədə aç.")
+      : [head("Episaro", "Qovluqlar açılır…", "")];
+    const keys = new Set(list.map(b => b[0]));
+    for (const [k, v] of drawn) if (!keys.has(k)) { v.el.remove(); drawn.delete(k) }
+    let prev = null;
+    for (const [k, html] of list) {
+      let v = drawn.get(k);
+      if (!v) { v = { el: document.createElement("div"), html: null }; drawn.set(k, v) }
+      if (v.html !== html) {
+        const a = document.activeElement, back = v.el.contains(a) && a.dataset.act ? `[data-act="${a.dataset.act}"]${a.dataset.id ? `[data-id="${CSS_escape(a.dataset.id)}"]` : ""}` : "";
+        v.el.innerHTML = html; v.html = html;
+        if (back) v.el.querySelector(back)?.focus({ preventScroll: true });
+      }
+      const next = prev ? prev.nextSibling : body.firstChild;
+      if (next !== v.el) body.insertBefore(v.el, next);
+      prev = v.el;
+    }
+  }
+  const CSS_escape = s => window.CSS.escape(s);
+  function toast(t) {
+    document.querySelector(".ep-toast")?.remove();
+    const d = document.createElement("div"); d.className = "ep-toast"; d.setAttribute("role", "status"); d.textContent = t;
+    (root.querySelector("dialog[open]") || document.body).append(d); clearTimeout(toastTimer); toastTimer = setTimeout(() => d.remove(), 2600);
+  }
+  async function copy(text) {
+    try { await navigator.clipboard.writeText(text); toast("Kopyalandı") }
+    catch {
+      const t = document.createElement("textarea"); t.value = text; root.append(t); t.select();
+      const ok = document.execCommand("copy"); t.remove(); toast(ok ? "Kopyalandı" : "Kopyalamaq alınmadı, mətni əllə seç");
+    }
+  }
+  function dialog(html, cls = "") {
+    const d = document.createElement("dialog"); d.className = "ep-dlg " + cls; d.innerHTML = html; root.append(d);
+    d.addEventListener("close", () => d.remove()); d.showModal(); return d;
+  }
+
+  /* One editor for folders, episodes and items. The unsaved text is kept in this browser until saved or cancelled. */
+  function editor({ key, title, fields, files, del, save, focus }) {
+    const draftKey = "episaro-draft:" + key;
+    let draft = null; try { draft = JSON.parse(store.get(draftKey)) } catch {}
+    const val = f => draft && f.name in draft ? draft[f.name] : f.value ?? "";
+    const input = f => f.kind === "area" ? `<label class="ep-f">${f.label}<textarea class="field" name="${f.name}" placeholder="${esc(f.hint || "")}">${esc(val(f))}</textarea></label>`
+      : f.kind === "select" ? `<label class="ep-f">${f.label}<select class="field" name="${f.name}">${f.options.map(o => { const [v, t] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${v === val(f) ? "selected" : ""}>${esc(t)}</option>` }).join("")}</select></label>`
+      : f.kind === "color" ? `<div class="ep-f"><b>${f.label}</b><div class="ep-swatches">${COLORS.map((c, i) => `<label><input type="radio" name="${f.name}" value="${i}" style="--f:${c}" aria-label="Rəng ${i + 1}" ${i === (+val(f) || 0) ? "checked" : ""}></label>`).join("")}</div></div>`
+      : `<label class="ep-f">${f.label}<input class="field" name="${f.name}" type="${f.kind || "text"}" ${f.kind === "number" ? 'min="0" step="1"' : ""} ${f.need ? "required" : ""} value="${esc(val(f))}" placeholder="${esc(f.hint || "")}" autocomplete="off"></label>`;
+    const short = fields.filter(f => f.kind !== "area"), areas = fields.filter(f => f.kind === "area");
+    const d = dialog(`<form novalidate><h2>${esc(title)}</h2>${draft ? `<p class="ep-soft">Yarımçıq qalan mətnin bərpa olundu.</p>` : ""}<div class="ep-two">${short.map(input).join("")}</div>${areas.map(input).join("")}${files ? `<div class="ep-drop"><div class="ep-picks"></div><label class="ep-btn" style="cursor:pointer">${icon("plus")}<span>Fayl seç</span><input type="file" multiple class="sr-only"></label><p class="ep-soft">Şəkil, video, səs və ya sənəd. Faylları bura sürükləyə də bilərsən.</p></div>` : ""}<p class="ep-err" role="alert" hidden></p><div class="ep-foot">${del ? btn("x-del", "Sil", { cls: "ep-danger" }) : ""}${btn("x-cancel", "Ləğv et")}<button class="ep-btn ep-main"><span>Yadda saxla</span></button></div></form>`);
+    const form = d.querySelector("form"), err = d.querySelector(".ep-err"), ok = form.querySelector(".ep-foot .ep-main");
+    const read = () => Object.fromEntries(fields.map(f => [f.name, form.elements[f.name].value]));
+    let keep = (files || []).slice(), fresh = [], busy = false, saved = false;
+    const picks = d.querySelector(".ep-picks");
+    const showPicks = () => { if (picks) picks.innerHTML = [...keep, ...fresh].map((f, i) => `<div class="ep-pick"><span class="ep-fname">${esc(f.name)} <span class="ep-soft">${size(f.size)}</span></span>${btn("x-file", "", { d: i, v: String(i), icon: "close", label: "Çıxar" })}</div>`).join("") };
+    const add = l => { fresh.push(...l); const t = form.elements.title; if (t && !t.value && l[0]) t.value = l[0].name.replace(/\.[^.]+$/, ""); showPicks() };
+    const fail = t => { err.textContent = t; err.hidden = false; err.scrollIntoView({ block: "nearest" }) };
+    showPicks();
+    d.addEventListener("close", () => { if (!saved) void dropFiles(keep.filter(f => !(files || []).includes(f))) });
+    form.addEventListener("input", e => { if (e.target.type !== "file") store.set(draftKey, JSON.stringify(read())) });
+    d.querySelector("input[type=file]")?.addEventListener("change", e => { add(e.target.files); e.target.value = "" });
+    const drop = d.querySelector(".ep-drop");
+    if (drop) {
+      d.addEventListener("dragover", e => { e.preventDefault(); drop.classList.add("ep-over") });
+      d.addEventListener("dragleave", () => drop.classList.remove("ep-over"));
+      d.addEventListener("drop", e => { e.preventDefault(); drop.classList.remove("ep-over"); add(e.dataTransfer.files) });
+    }
+    d.addEventListener("cancel", e => { if (busy) e.preventDefault() });
+    d.addEventListener("click", async e => {
+      const b = e.target.closest("[data-act]"); if (!b || busy) return;
+      if (b.dataset.act === "x-cancel") { store.set(draftKey); d.close() }
+      if (b.dataset.act === "x-file") { const i = +b.dataset.v; i < keep.length ? keep.splice(i, 1) : fresh.splice(i - keep.length, 1); showPicks() }
+      if (b.dataset.act === "x-del") {
+        if (b.dataset.sure) { busy = true; b.disabled = ok.disabled = true; try { await del.run(); store.set(draftKey); d.close(); toast("Silindi") } catch (x) { busy = false; b.disabled = ok.disabled = false; fail(says(x)) } }
+        else { b.dataset.sure = 1; b.querySelector("span").textContent = "Bəli, sil"; fail(del.ask) }
+      }
+    });
+    form.addEventListener("submit", async e => {
+      e.preventDefault(); if (busy) return;
+      const need = fields.find(f => f.need && !form.elements[f.name].value.trim());
+      if (need) { fail(`“${need.label}” boş qalıb.`); form.elements[need.name].focus(); return }
+      busy = true; err.hidden = true; ok.disabled = true;
+      const label = ok.querySelector("span");
+      try {
+        while (fresh.length) { label.textContent = `Yüklənir: ${fresh[0].name.slice(0, 24)}`; keep.push(await putFile(fresh[0])); fresh.shift(); showPicks() }
+        label.textContent = "Saxlanılır…";
+        await save(read(), keep); saved = true;
+        await dropFiles((files || []).filter(f => !keep.includes(f)));
+        store.set(draftKey); d.close(); toast("Yadda saxlanıldı");
+      } catch (x) { fail(says(x)) }
+      busy = false; ok.disabled = false; label.textContent = "Yadda saxla";
+    });
+    const first = form.elements[focus || fields[0].name]; first?.focus?.();
+  }
+  async function removeAll(list) {
+    const ids = new Set(list.map(x => x.id));
+    await delMany([...ids].map(id => "d:" + id), idb); docs = docs.filter(d => !ids.has(d.id));
+    await dropFiles(list.flatMap(x => x.files || [])); tabs?.postMessage("saved"); tell();
+  }
+  function importer() {
+    const d = dialog(`<h2>Paketi əlavə et</h2><p class="ep-soft">Claude-un verdiyi paketi bura yapışdır və ya saxladığın nüsxəni seç. Eyni bölüm və ya prompt varsa yenilənir, qalan hər şey yerində qalır.</p><label class="ep-f">Paket<textarea class="field" name="pack"></textarea></label><p class="ep-err" role="alert" hidden></p><div class="ep-foot"><label class="ep-btn" style="cursor:pointer;margin-right:auto"><span>Fayldan seç</span><input type="file" class="sr-only" accept=".json,application/json"></label>${btn("x-cancel", "Ləğv et")}${btn("x-add", "Əlavə et", { cls: "ep-main" })}</div>`);
+    d.classList.add("ep-stack");
+    const err = d.querySelector(".ep-err"), t = d.querySelector("textarea");
+    const run = async text => { try { const n = await readPack(text); d.close(); toast(`${n} qeyd əlavə olundu`) } catch (x) { err.textContent = says(x); err.hidden = false } };
+    d.addEventListener("click", e => { const b = e.target.closest("[data-act]"); if (b?.dataset.act === "x-cancel") d.close(); if (b?.dataset.act === "x-add") void run(t.value) });
+    d.querySelector("input[type=file]").addEventListener("change", async e => { const f = e.target.files[0]; if (f) void run(await f.text()); e.target.value = "" });
+    t.focus();
+  }
+
+  const editFolder = f => editor({
+    key: f?.id || "new-folder", title: f ? "Qovluğu düzəlt" : "Yeni qovluq",
+    fields: [{ name: "title", label: "Ad", value: f?.title, need: true, hint: "Filmin və ya serialın adı" }, { name: "type", label: "Növ", kind: "select", options: TYPES, value: f?.type || TYPES[0] }, { name: "color", label: "Rəng", kind: "color", value: f ? f.color : folders().length % COLORS.length }, { name: "story", label: "Hekayə", kind: "area", value: f?.story, hint: "Qısa məzmun, obrazlar, üslub qaydaları" }],
+    del: f && { ask: `“${f.title}” qovluğu içindəki ${episodes(f.id).length} bölüm və ${items(f.id).length} materialla birlikdə silinəcək. Geri qaytarmaq olmur.`, run: async () => { await removeAll([...items(f.id), ...episodes(f.id), f]); go("episaro") } },
+    save: async v => { const data = { title: v.title.trim(), type: v.type, color: +v.color, story: v.story }; if (f) await patch(f.id, data); else { const id = newId(); await write([{ id, kind: "folder", order: Date.now(), ...data }]); go("episaro-" + id) } },
+  });
+  const editEpisode = (folder, e, focus) => editor({
+    key: e?.id || "new-episode-" + folder, title: e ? "Bölümü düzəlt" : "Yeni bölüm", focus: focus || "title",
+    fields: [{ name: "no", label: "Nömrə", kind: "number", value: e ? e.no : 1 + Math.max(0, ...episodes(folder).map(x => +x.no || 0)), need: true }, { name: "title", label: "Ad", value: e?.title, hint: "İstəsən boş saxla" }, { name: "status", label: "Vəziyyət", kind: "select", options: EP_STATUS, value: e?.status || EP_STATUS[1] }, { name: "script", label: "Ssenari", kind: "area", value: e?.script, hint: "Səhnələr və dialoqlar" }],
+    del: e && { ask: `Bu bölüm içindəki ${items(folder, e.id).length} materialla birlikdə silinəcək. Geri qaytarmaq olmur.`, run: async () => { await removeAll([...items(folder, e.id), e]); go("episaro-" + folder) } },
+    save: async v => { const data = { no: +v.no || 0, title: v.title.trim(), status: v.status, script: v.script }; if (e) await patch(e.id, data); else { const id = newId(); await write([{ id, kind: "episode", folder, ...data }]); go(`episaro-${folder}-${id}`) } },
+  });
+  const editItem = (i, folder, episode, type) => {
+    const t = i?.type || type, k = KINDS.find(x => x[0] === t) || KINDS[4];
+    editor({
+      key: i?.id || `new-${t}-${folder}-${episode}`, title: i ? `${k[2]}: ${i.title || ""}` : `Yeni: ${k[2].toLocaleLowerCase("az")}`, files: i?.files || [],
+      fields: [{ name: "title", label: "Ad", value: i?.title, need: true, hint: { voice: "Məsələn, Qiz_ses", video: "Məsələn, Klip 1", image: "Məsələn, @qiz" }[t] || "" }, { name: "type", label: "Növ", kind: "select", options: KINDS.map(x => [x[0], x[2]]), value: t }, { name: "episode", label: "Harada", kind: "select", options: [["", "Ümumi materiallar"], ...episodes(folder).map(e => [e.id, `${e.no}. ${e.title || "bölüm"}`])], value: episode }, { name: "text", label: isPrompt({ type: t }) ? "Prompt" : "Mətn", kind: "area", value: i?.text, hint: t === "voice" ? "Əsas səs, səsin təsviri, sınaq cümləsi" : "" }],
+      del: i && { ask: "Bu material fayllarla birlikdə silinəcək. Geri qaytarmaq olmur.", run: () => removeAll([i]) },
+      save: async (v, files) => { const data = { title: v.title.trim(), type: v.type, episode: v.episode, text: v.text, files }; if (i) await patch(i.id, data); else await write([{ id: newId(), kind: "item", folder, done: false, order: Date.now(), ...data }]) },
+    });
+  };
+  async function move(i, dir) {
+    const l = items(i.folder, i.episode || "").filter(x => x.type === i.type), at = l.findIndex(x => x.id === i.id), o = l[at + dir]; if (!o) return;
+    l.splice(at, 1); l.splice(at + dir, 0, i);
+    const before = Number(l[at + dir - 1]?.order), after = Number(l[at + dir + 1]?.order);
+    const order = Number.isFinite(before) && Number.isFinite(after) ? (before + after) / 2 : Number.isFinite(before) ? before + 1 : after - 1;
+    await patch(i.id, { order });
+  }
+
+  const at = b => { const [id, n] = b.dataset.id.split(":"); const i = find(id); return i?.files?.[+n] };
+  const acts = {
+    go: b => go(b.dataset.v), toggle: b => { const k = b.dataset.id; open.has(k) ? open.delete(k) : open.add(k); draw() },
+    "new-folder": () => editFolder(), "edit-folder": b => editFolder(find(b.dataset.id)),
+    "new-episode": b => editEpisode(b.dataset.id), "edit-episode": b => { const e = find(b.dataset.id); editEpisode(e.folder, e, b.dataset.v) },
+    "new-item": b => { const [f, e] = b.dataset.id.split(":"); editItem(null, f, e, b.dataset.v) }, "edit-item": b => { const i = find(b.dataset.id); editItem(i, i.folder, i.episode || "") },
+    copy: b => copy(find(b.dataset.id).text), "copy-story": b => copy(find(b.dataset.id).story), "copy-script": b => copy(find(b.dataset.id).script),
+    up: b => move(find(b.dataset.id), -1), down: b => move(find(b.dataset.id), 1),
+    save: async b => { const f = at(b); download(f.name, await fileBlob(f)) },
+    import: () => importer(),
+    export: async b => { b.disabled = true; try { download(`episaro-${new Date().toLocaleDateString("sv")}.json`, await buildPack()); toast("Nüsxə saxlanıldı") } finally { b.disabled = false } },
+    view: b => { const f = at(b), d = dialog(`<img src="${url(f)}" alt="${esc(f.name)}">`, "ep-view"); d.addEventListener("click", () => d.close()) },
+  };
+  const click = async e => {
+    const b = e.target.closest("[data-act]"); if (!b || b.closest("dialog") || b.type === "checkbox") return;
+    try { await acts[b.dataset.act]?.(b) } catch (x) { toast(says(x)) }
+  };
+  const change = async e => {
+    const b = e.target; if (b.closest("dialog")) return;
+    if (b.dataset.act === "left") { onlyLeft = b.checked; store.set("episaro-left", onlyLeft ? "1" : null); draw() }
+    if (b.dataset.act === "done") try { await patch(b.dataset.id, { done: b.checked }) } catch (x) { b.checked = !b.checked; toast(says(x)) }
+  };
+  root.addEventListener("click", click); root.addEventListener("change", change);
+  listeners.add(draw); draw(); start();
+  return () => { dead = true; listeners.delete(draw); root.removeEventListener("click", click); root.removeEventListener("change", change); root.replaceChildren() };
+}
