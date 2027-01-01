@@ -2,6 +2,7 @@
    Everything written here stays in this browser (IndexedDB), like the rest of the planner. The repository and the
    published site are public, so ready-made episodes come with the site only encrypted (episaro.sealed.json, made by
    tools/episaro-seal.mjs) and open with a password, once per device. Packs (JSON) move the rest between devices.
+   Inside an episode clips, lines and files always stand in clip order, whatever "order" says.
    One record per thing:
    {kind:"folder", title, type, color, story, order}
    {kind:"episode", folder, no, title, status, script}
@@ -29,18 +30,23 @@ const size = b => b > 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.max(1, M
 const ext = n => (String(n).match(/\.([a-z0-9]+)$/i)?.[1] || "").toLowerCase();
 const color = f => COLORS[Math.abs(Number(f.color) || 0) % COLORS.length];
 const byOrder = (a, b) => (Number(a.order) || 0) - (Number(b.order) || 0);
+/* The clip number in a name: "Klip 10 · …", "klip_10.mp4", "10.mp4". Infinity when there is none. */
+const clipNo = s => Number(/(?:klip|clip)[\s_#№.-]*(\d{1,3})(?!\d)/i.exec(s)?.[1] ?? /^\s*(\d{1,3})\s*(?=[.)(·:_-]|$)/.exec(s)?.[1] ?? Infinity);
+const itemNo = i => [i.title, i.id.replace(/^[a-z]+e\d+k(\d+)$/, "klip $1"), ...(i.files || []).map(f => f.name)].map(s => clipNo(s ?? "")).find(Number.isFinite) ?? Infinity;
+/* Within an episode everything stands in clip order; what has no number comes after, as it was added. */
+const byNo = no => (a, b) => { const x = no(a), y = no(b); return x === y ? 0 : x - y };
 const store = { get(k) { try { return localStorage.getItem(k) } catch { return null } }, set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v) } catch {} } };
 const go = h => { location.hash = h };
 
 const ICON = {
   copy: '<rect x="9" y="9" width="12" height="12" rx="3"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
-  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>', up: '<path d="m6 14 6-6 6 6"/>', down: '<path d="m6 10 6 6 6-6"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>', up: '<path d="m6 14 6-6 6 6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>', back: '<path d="m14 6-6 6 6 6"/>', save: '<path d="M12 4v11m-5-4 5 5 5-5M5 20h14"/>',
   play: '<path d="M7 4v16l13-8z"/>', close: '<path d="m6 6 12 12M18 6 6 18"/>', go: '<path d="m10 6 6 6-6 6"/>',
   doc: '<path d="M6 3h8l5 5v13H6zM14 3v5h5"/>',
 };
 const icon = n => `<svg viewBox="0 0 24 24" class="ep-i" aria-hidden="true">${ICON[n]}</svg>`;
-const btn = (act, text, o = {}) => `<button type="button" class="ep-btn ${o.cls || ""}" data-act="${act}" ${o.d ? `data-id="${esc(o.d)}"` : ""} ${o.v ? `data-v="${esc(o.v)}"` : ""} ${o.label ? `aria-label="${esc(o.label)}" title="${esc(o.label)}"` : ""} ${o.off ? "disabled" : ""}>${o.icon ? icon(o.icon) : ""}${text ? `<span>${esc(text)}</span>` : ""}</button>`;
+const btn = (act, text, o = {}) => `<button type="button" class="ep-btn ${o.cls || ""}" data-act="${act}" ${o.d ? `data-id="${esc(o.d)}"` : ""} ${o.v ? `data-v="${esc(o.v)}"` : ""} ${o.label ? `aria-label="${esc(o.label)}" title="${esc(o.label)}"` : ""}>${o.icon ? icon(o.icon) : ""}${text ? `<span>${esc(text)}</span>` : ""}</button>`;
 
 /* Kept while the page is open, so moving between folders shows data at once. */
 let docs = null, state = "loading", idb = null, started = false;
@@ -71,7 +77,8 @@ const patch = (id, part) => write([{ ...find(id), ...part }]);
 const find = id => docs?.find(d => d.id === id);
 const folders = () => (docs || []).filter(d => d.kind === "folder").sort(byOrder);
 const episodes = f => (docs || []).filter(d => d.kind === "episode" && d.folder === f).sort((a, b) => (+a.no || 0) - (+b.no || 0));
-const items = (f, e) => (docs || []).filter(d => d.kind === "item" && d.folder === f && (e === undefined || (d.episode || "") === e)).sort(byOrder);
+const items = (f, e) => (docs || []).filter(d => d.kind === "item" && d.folder === f && (e === undefined || (d.episode || "") === e)).sort((a, b) => (e ? byNo(itemNo)(a, b) : 0) || byOrder(a, b));
+const filesOf = i => (i.files || []).map((f, k) => [f, k]).sort((a, b) => byNo(x => clipNo(x[0].name))(a, b)); // k: its place in the record
 const isPrompt = i => i.type === "image" || i.type === "video" && !inClip(i);
 const progress = list => { const p = list.filter(isPrompt); return [p.filter(i => i.done).length, p.length] };
 
@@ -283,10 +290,10 @@ function linesHtml(c) {
   return `<div class="ep-lines">${list.map(i => `<div class="ep-line"><div class="ep-row"><b>${esc((i.title || "").replace(/^Klip \d+ · /, ""))}</b><div class="ep-acts">${btn("edit-item", "", { d: i.id, icon: "edit", label: "Düzəlt" })}${i.text ? btn("copy", "Kopyala", { d: i.id, icon: "copy" }) : ""}</div></div>${i.text ? `<div class="ep-text">${esc(i.text)}</div>` : ""}${i.files?.length ? `<div class="ep-files">${i.files.map((x, k) => fileHtml(i, x, k)).join("")}</div>` : ""}</div>`).join("") || `<p class="ep-soft">Bu klipdə dialoq yoxdur.</p>`}${btn("new-line", "Dialoq əlavə et", { d: c.id, icon: "plus" })}</div>`;
 }
 /* A second prompt for the same clip, for when the main one fails; it isn't counted or ticked. */
-const backupHtml = b => `<section class="ep-backup"><div class="ep-row"><h4>${esc(b.title || "Ehtiyat prompt")}</h4><div class="ep-acts">${btn("edit-item", "", { d: b.id, icon: "edit", label: "Düzəlt" })}${b.text ? btn("copy", "Kopyala", { d: b.id, icon: "copy" }) : ""}</div></div>${b.text ? textBlock(b.id, b.text, "") : ""}${refsHtml(b)}${b.files?.length ? `<div class="ep-files">${b.files.map((x, k) => fileHtml(b, x, k)).join("")}</div>` : ""}</section>`;
-function itemHtml(i, pos, n) {
-  const clip = i.type === "video", shown = clip && open.has("v" + i.id);
-  return `<article class="card ep-card ep-item ${i.done ? "ep-done" : ""}"><div class="ep-row"><h3>${isPrompt(i) ? `<span class="ep-num">${pos + 1}</span>` : ""}${esc(i.title || "Adsız")}</h3><div class="ep-acts">${isPrompt(i) ? `<label class="ep-check"><input type="checkbox" data-act="done" data-id="${esc(i.id)}" ${i.done ? "checked" : ""}> Yaradıldı</label>` : ""}${btn("up", "", { d: i.id, icon: "up", label: "Yuxarı", off: !pos })}${btn("down", "", { d: i.id, icon: "down", label: "Aşağı", off: pos === n - 1 })}${btn("edit-item", "", { d: i.id, icon: "edit", label: "Düzəlt" })}${clip ? btn("toggle", shown ? "Dialoqları bağla" : `Dialoqlar (${linesOf(i).length})`, { d: "v" + i.id }) : ""}${i.text ? btn("copy", "Kopyala", { d: i.id, icon: "copy", cls: "ep-main" }) : ""}</div></div>${shown ? linesHtml(i) : ""}${i.text ? textBlock(i.id, i.text, "") : ""}${refsHtml(i)}${i.files?.length ? `<div class="ep-files">${i.files.map((x, k) => fileHtml(i, x, k)).join("")}</div>` : ""}${clip ? partsOf(i, "video").map(backupHtml).join("") : ""}</article>`;
+const backupHtml = b => `<section class="ep-backup"><div class="ep-row"><h4>${esc(b.title || "Ehtiyat prompt")}</h4><div class="ep-acts">${btn("edit-item", "", { d: b.id, icon: "edit", label: "Düzəlt" })}${b.text ? btn("copy", "Kopyala", { d: b.id, icon: "copy" }) : ""}</div></div>${b.text ? textBlock(b.id, b.text, "") : ""}${refsHtml(b)}${b.files?.length ? `<div class="ep-files">${filesOf(b).map(([x, k]) => fileHtml(b, x, k)).join("")}</div>` : ""}</section>`;
+function itemHtml(i, pos) {
+  const clip = i.type === "video", no = clip && i.episode ? itemNo(i) : Infinity, shown = clip && open.has("v" + i.id);
+  return `<article class="card ep-card ep-item ${i.done ? "ep-done" : ""}"><div class="ep-row"><h3>${isPrompt(i) ? `<span class="ep-num">${Number.isFinite(no) ? no : pos + 1}</span>` : ""}${esc(i.title || "Adsız")}</h3><div class="ep-acts">${isPrompt(i) ? `<label class="ep-check"><input type="checkbox" data-act="done" data-id="${esc(i.id)}" ${i.done ? "checked" : ""}> Yaradıldı</label>` : ""}${btn("edit-item", "", { d: i.id, icon: "edit", label: "Düzəlt" })}${clip ? btn("toggle", shown ? "Dialoqları bağla" : `Dialoqlar (${linesOf(i).length})`, { d: "v" + i.id }) : ""}${i.text ? btn("copy", "Kopyala", { d: i.id, icon: "copy", cls: "ep-main" }) : ""}</div></div>${shown ? linesHtml(i) : ""}${i.text ? textBlock(i.id, i.text, "") : ""}${refsHtml(i)}${i.files?.length ? `<div class="ep-files">${filesOf(i).map(([x, k]) => fileHtml(i, x, k)).join("")}</div>` : ""}${clip ? partsOf(i, "video").map(backupHtml).join("") : ""}</article>`;
 }
 /* The story so far, told chapter by chapter. */
 const storyOf = (f, e) => items(f, e).filter(isStory);
@@ -306,7 +313,7 @@ function episodeView(f, e) {
     if (!list.length && (type === "note" || e && (type === "image" || type === "voice"))) continue; // shown only when something is in them
     const shown = list.filter(i => !(onlyLeft && p[1] && isPrompt(i) && i.done));
     out.push(["h-" + type, `<div class="ep-sec"><div><h2>${plural}${list.length ? ` <span class="ep-soft">${list.length}</span>` : ""}</h2>${list.length ? "" : `<p class="ep-soft">${hint}</p>`}</div>${btn("new-item", one + " əlavə et", { d: where, v: type, icon: "plus" })}</div>`]);
-    shown.forEach(i => out.push(["i-" + i.id, itemHtml(i, list.indexOf(i), list.length)]));
+    shown.forEach(i => out.push(["i-" + i.id, itemHtml(i, list.indexOf(i))]));
     if (list.length && !shown.length) out.push(["d-" + type, `<p class="ep-soft ep-pad">Buradakıların hamısı yaradılıb.</p>`]);
   }
   return out;
@@ -499,13 +506,6 @@ export function mount(root, sub) {
       save: async (v, files) => { const data = { title: v.title.trim(), type: v.type, episode: v.episode, text: v.text, files }; if (i) await patch(i.id, data); else await write([{ id: newId(), kind: "item", folder, done: false, order: Date.now(), ...(clip ? { clip } : {}), ...data }]) },
     });
   };
-  async function move(i, dir) {
-    const l = items(i.folder, i.episode || "").filter(x => x.type === i.type && !inClip(x)), at = l.findIndex(x => x.id === i.id), o = l[at + dir]; if (!o) return;
-    l.splice(at, 1); l.splice(at + dir, 0, i);
-    const before = Number(l[at + dir - 1]?.order), after = Number(l[at + dir + 1]?.order);
-    const order = Number.isFinite(before) && Number.isFinite(after) ? (before + after) / 2 : Number.isFinite(before) ? before + 1 : after - 1;
-    await patch(i.id, { order });
-  }
 
   const at = b => { const [id, n] = b.dataset.id.split(":"); const i = find(id); return i?.files?.[+n] };
   const acts = {
@@ -515,7 +515,6 @@ export function mount(root, sub) {
     "new-item": b => { const [f, e] = b.dataset.id.split(":"); editItem(null, f, e, b.dataset.v) }, "new-line": b => { const c = find(b.dataset.id); editItem(null, c.folder, c.episode || "", "voice", c.id) }, "edit-item": b => { const i = find(b.dataset.id); editItem(i, i.folder, i.episode || "") },
     copy: b => copy(find(b.dataset.id).text), "copy-story": b => copy(find(b.dataset.id).story), "copy-script": b => copy(find(b.dataset.id).script),
     "copy-tale": b => copy([find(b.dataset.id).title, ...storyOf(b.dataset.id, b.dataset.v || "").map(i => `${i.title}\n${i.text}`)].join("\n\n")),
-    up: b => move(find(b.dataset.id), -1), down: b => move(find(b.dataset.id), 1),
     save: async b => { const f = at(b); download(f.name, await fileBlob(f)) },
     import: () => importer(), restore: () => sync(true),
     export: async b => { b.disabled = true; try { download(`episaro-${new Date().toLocaleDateString("sv")}.json`, await buildPack()); toast("Nüsxə saxlanıldı") } finally { b.disabled = false } },
