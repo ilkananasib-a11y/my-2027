@@ -30,9 +30,10 @@ const size = b => b > 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.max(1, M
 const ext = n => (String(n).match(/\.([a-z0-9]+)$/i)?.[1] || "").toLowerCase();
 const color = f => COLORS[Math.abs(Number(f.color) || 0) % COLORS.length];
 const byOrder = (a, b) => (Number(a.order) || 0) - (Number(b.order) || 0);
-/* The clip number in a name: "Klip 10 · …", "klip_10.mp4", "10.mp4". Infinity when there is none. */
-const clipNo = s => Number(/(?:klip|clip)[\s_#№.-]*(\d{1,3})(?!\d)/i.exec(s)?.[1] ?? /^\s*(\d{1,3})\s*(?=[.)(·:_-]|$)/.exec(s)?.[1] ?? Infinity);
-const itemNo = i => [i.title, i.id.replace(/^[a-z]+e\d+k(\d+)$/, "klip $1"), ...(i.files || []).map(f => f.name)].map(s => clipNo(s ?? "")).find(Number.isFinite) ?? Infinity;
+/* The clip number in a name: "Klip 10 · …", "klip_10.mp4", "10.mp4"; "Klip 6B" stands between 6 and 7. Infinity when there is none. */
+const clipNo = s => { const m = /(?:klip|clip)[\s_#№.-]*(\d{1,3})(?!\d)(?:([a-f])(?!\p{L}))?/iu.exec(s) || /^\s*(\d{1,3})([a-f])?\s*(?=[.)(·:_-]|$)/i.exec(s); return m ? +m[1] + (m[2] ? m[2].toLowerCase().charCodeAt(0) - 96 : 0) / 100 : Infinity };
+const noText = n => Math.floor(n) + (n % 1 ? String.fromCharCode(64 + Math.round(n % 1 * 100)) : "");
+const itemNo = i => [i.title, i.id.replace(/^[a-z]+e\d+k(\d+[a-z]?)$/, "klip $1"), ...(i.files || []).map(f => f.name)].map(s => clipNo(s ?? "")).find(Number.isFinite) ?? Infinity;
 /* Within an episode everything stands in clip order; what has no number comes after, as it was added. */
 const byNo = no => (a, b) => { const x = no(a), y = no(b); return x === y ? 0 : x - y };
 const store = { get(k) { try { return localStorage.getItem(k) } catch { return null } }, set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v) } catch {} } };
@@ -287,13 +288,13 @@ const partsOf = (c, type) => items(c.folder, c.episode || "").filter(i => i.clip
 const linesOf = c => partsOf(c, "voice");
 function linesHtml(c) {
   const list = linesOf(c);
-  return `<div class="ep-lines">${list.map(i => `<div class="ep-line"><div class="ep-row"><b>${esc((i.title || "").replace(/^Klip \d+ · /, ""))}</b><div class="ep-acts">${btn("edit-item", "", { d: i.id, icon: "edit", label: "Düzəlt" })}${i.text ? btn("copy", "Kopyala", { d: i.id, icon: "copy" }) : ""}</div></div>${i.text ? `<div class="ep-text">${esc(i.text)}</div>` : ""}${i.files?.length ? `<div class="ep-files">${i.files.map((x, k) => fileHtml(i, x, k)).join("")}</div>` : ""}</div>`).join("") || `<p class="ep-soft">Bu klipdə dialoq yoxdur.</p>`}${btn("new-line", "Dialoq əlavə et", { d: c.id, icon: "plus" })}</div>`;
+  return `<div class="ep-lines">${list.map(i => `<div class="ep-line"><div class="ep-row"><b>${esc((i.title || "").replace(/^Klip \d+[A-Z]? · /, ""))}</b><div class="ep-acts">${btn("edit-item", "", { d: i.id, icon: "edit", label: "Düzəlt" })}${i.text ? btn("copy", "Kopyala", { d: i.id, icon: "copy" }) : ""}</div></div>${i.text ? `<div class="ep-text">${esc(i.text)}</div>` : ""}${i.files?.length ? `<div class="ep-files">${i.files.map((x, k) => fileHtml(i, x, k)).join("")}</div>` : ""}</div>`).join("") || `<p class="ep-soft">Bu klipdə dialoq yoxdur.</p>`}${btn("new-line", "Dialoq əlavə et", { d: c.id, icon: "plus" })}</div>`;
 }
 /* A second prompt for the same clip, for when the main one fails; it isn't counted or ticked. */
 const backupHtml = b => `<section class="ep-backup"><div class="ep-row"><h4>${esc(b.title || "Ehtiyat prompt")}</h4><div class="ep-acts">${btn("edit-item", "", { d: b.id, icon: "edit", label: "Düzəlt" })}${b.text ? btn("copy", "Kopyala", { d: b.id, icon: "copy" }) : ""}</div></div>${b.text ? textBlock(b.id, b.text, "") : ""}${refsHtml(b)}${b.files?.length ? `<div class="ep-files">${filesOf(b).map(([x, k]) => fileHtml(b, x, k)).join("")}</div>` : ""}</section>`;
 function itemHtml(i, pos) {
   const clip = i.type === "video", no = clip && i.episode ? itemNo(i) : Infinity, shown = clip && open.has("v" + i.id);
-  return `<article class="card ep-card ep-item ${i.done ? "ep-done" : ""}"><div class="ep-row"><h3>${isPrompt(i) ? `<span class="ep-num">${Number.isFinite(no) ? no : pos + 1}</span>` : ""}${esc(i.title || "Adsız")}</h3><div class="ep-acts">${isPrompt(i) ? `<label class="ep-check"><input type="checkbox" data-act="done" data-id="${esc(i.id)}" ${i.done ? "checked" : ""}> Yaradıldı</label>` : ""}${btn("edit-item", "", { d: i.id, icon: "edit", label: "Düzəlt" })}${clip ? btn("toggle", shown ? "Dialoqları bağla" : `Dialoqlar (${linesOf(i).length})`, { d: "v" + i.id }) : ""}${i.text ? btn("copy", "Kopyala", { d: i.id, icon: "copy", cls: "ep-main" }) : ""}</div></div>${shown ? linesHtml(i) : ""}${i.text ? textBlock(i.id, i.text, "") : ""}${refsHtml(i)}${i.files?.length ? `<div class="ep-files">${filesOf(i).map(([x, k]) => fileHtml(i, x, k)).join("")}</div>` : ""}${clip ? partsOf(i, "video").map(backupHtml).join("") : ""}</article>`;
+  return `<article class="card ep-card ep-item ${i.done ? "ep-done" : ""}"><div class="ep-row"><h3>${isPrompt(i) ? `<span class="ep-num">${Number.isFinite(no) ? noText(no) : pos + 1}</span>` : ""}${esc(i.title || "Adsız")}</h3><div class="ep-acts">${isPrompt(i) ? `<label class="ep-check"><input type="checkbox" data-act="done" data-id="${esc(i.id)}" ${i.done ? "checked" : ""}> Yaradıldı</label>` : ""}${btn("edit-item", "", { d: i.id, icon: "edit", label: "Düzəlt" })}${clip ? btn("toggle", shown ? "Dialoqları bağla" : `Dialoqlar (${linesOf(i).length})`, { d: "v" + i.id }) : ""}${i.text ? btn("copy", "Kopyala", { d: i.id, icon: "copy", cls: "ep-main" }) : ""}</div></div>${shown ? linesHtml(i) : ""}${i.text ? textBlock(i.id, i.text, "") : ""}${refsHtml(i)}${i.files?.length ? `<div class="ep-files">${filesOf(i).map(([x, k]) => fileHtml(i, x, k)).join("")}</div>` : ""}${clip ? partsOf(i, "video").map(backupHtml).join("") : ""}</article>`;
 }
 /* The story so far, told chapter by chapter. */
 const storyOf = (f, e) => items(f, e).filter(isStory);
